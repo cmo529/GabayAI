@@ -86,21 +86,6 @@ You can run it fully offline with a local [Ollama](https://ollama.com) model, or
 
    This starts the web server, queue worker, Reverb WebSocket server, and Vite together. Open http://localhost:8000.
 
-## Hosting on Your Local Network (Windows)
-
-To study from other devices on your network, build and run the release version:
-
-```powershell
-# One-time: allow the app through Windows Firewall (run as Administrator).
-# Edit the -LanSubnets / -ZeroTierSubnets values to match your network.
-.\scripts\setup-firewall.ps1 -LanSubnets '192.168.1.0/24'
-
-# Build assets and the release binary, migrate, and start web + queue + Reverb.
-.\scripts\start-lan.ps1 -Build
-```
-
-The script prints the URLs that other devices can use to reach the app. Stop `npm run dev` before running it, because both use the same ports (8000 and 8080 by default).
-
 ## Development
 
 | Task | Command |
