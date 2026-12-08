@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">GabayAI</title>
+  <rect width="256" height="256" rx="56" fill="#14171F"/>
+  <g transform="translate(41 41) scale(0.68)">
+    <path fill="#F5F7FA" d="M231.31 116 A104 104 0 1 1 180 37.93 L158 76.04 A60 60 0 1 0 181.07 156 H132 V116 Z"/>
+    <polygon fill="#F5A623" points="206,46 228,68 206,90 184,68"/>
+  </g>
+</svg>

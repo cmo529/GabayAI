@@ -1,0 +1,83 @@
+{
+    "version": 1,
+    "deck": {
+        "title": "Computer Science Fundamentals",
+        "description": "Sample flashcards and quiz questions ready to import into GabayAI."
+    },
+    "cards": [
+        {
+            "front": "What is a page fault in virtual memory?",
+            "back": "An exception raised by the hardware when a program accesses a virtual memory page that is not currently mapped in physical RAM.",
+            "hint": "Triggered by the MMU during address translation.",
+            "explanation": "The operating system handles the fault by loading the requested page from disk into a free physical frame and updating the page table."
+        },
+        {
+            "front": "What is the time complexity of binary search?",
+            "back": "O(log n) in the worst and average cases, and O(1) in the best case.",
+            "hint": "The search space is halved on each comparison.",
+            "explanation": "Binary search requires the input collection to be sorted and indexable in constant time."
+        },
+        {
+            "front": "What does ACID stand for in relational databases?",
+            "back": "Atomicity, Consistency, Isolation, and Durability.",
+            "hint": "Four properties guaranteeing reliable transactions.",
+            "explanation": "Together, these properties ensure database transactions leave data valid even in the presence of concurrency or power failures."
+        },
+        {
+            "front": "How do TCP and UDP differ?",
+            "back": "TCP is connection-oriented with reliable, ordered delivery, whereas UDP is connectionless with lower overhead and no delivery guarantees.",
+            "hint": "Think about handshakes and retransmissions.",
+            "explanation": "TCP suits web traffic and file transfers; UDP suits real-time video, DNS lookups, and online games where low latency matters more than guaranteed delivery."
+        },
+        {
+            "front": "What is spaced repetition?",
+            "back": "A learning technique that schedules reviews at increasing intervals right before you are likely to forget each item.",
+            "hint": null,
+            "explanation": null
+        }
+    ],
+    "quiz_questions": [
+        {
+            "question_type": "single_choice",
+            "question": "Which hardware component raises a page fault when a virtual address is not mapped in RAM?",
+            "options": [
+                "Memory Management Unit (MMU)",
+                "Arithmetic Logic Unit (ALU)",
+                "Direct Memory Access (DMA) controller",
+                "Network Interface Card (NIC)"
+            ],
+            "correct_index": 0,
+            "rationale": "During virtual-to-physical address translation, the MMU checks the page table and raises a page fault exception if the page is not present in memory."
+        },
+        {
+            "question_type": "multiple_select",
+            "question": "Which two properties are guaranteed by relational database ACID transactions?",
+            "options": [
+                "Atomicity (all operations succeed or roll back together)",
+                "Schema-less horizontal sharding across regions",
+                "Durability (committed data survives crashes)",
+                "Lock-free eventual consistency without conflict resolution"
+            ],
+            "correct_indices": [0, 2],
+            "rationale": "ACID stands for Atomicity, Consistency, Isolation, and Durability; sharding and eventual consistency are distributed architecture choices, not ACID guarantees."
+        },
+        {
+            "question_type": "true_false",
+            "question": "Standard binary search can run accurately on an unsorted array without preprocessing.",
+            "options": ["True", "False"],
+            "correct_index": 1,
+            "rationale": "Binary search discards half of the search range at each step based on ordering comparisons, so the elements must already be sorted."
+        },
+        {
+            "question_type": "matching",
+            "question": "Match each networking or OS concept to its defining characteristic.",
+            "matching_pairs": [
+                { "left": "TCP", "right": "Connection-oriented, ordered, reliable byte stream" },
+                { "left": "UDP", "right": "Connectionless datagrams with minimal overhead" },
+                { "left": "Page Fault", "right": "Trap triggered when a referenced virtual page is absent from RAM" },
+                { "left": "Spaced Repetition", "right": "Scheduling reviews at expanding intervals before forgetting" }
+            ],
+            "rationale": "TCP provides reliable streams while UDP prioritizes low-overhead datagrams; page faults handle missing RAM frames, and spaced repetition optimizes long-term recall."
+        }
+    ]
+}

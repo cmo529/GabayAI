@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48" type="image/x-icon">
+    <link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2" sizes="180x180">
+    <link rel="preconnect" href="https://fonts.bunny.net">
+    <link rel="stylesheet"
+        href="https://fonts.bunny.net/css?family=plus-jakarta-sans:400,500,600,700,800|jetbrains-mono:400,500,600&display=swap">
+    <script>
+        (function () {
+            try {
+                var validModes = ['dark', 'light', 'system'];
+                var storedMode = localStorage.getItem('gabay-theme-mode');
+                if (validModes.indexOf(storedMode) === -1) {
+                    var legacy = localStorage.getItem('gabay-theme');
+                    storedMode = legacy === 'light' || legacy === 'dark' ? legacy : 'dark';
+                }
+                var isDark =
+                    storedMode === 'dark' ||
+                    (storedMode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                document.documentElement.classList.toggle('dark', isDark);
+
+                var validThemes = ['prism', 'botanical', 'compass', 'orchid', 'clay', 'lagoon'];
+                var colorTheme = localStorage.getItem('gabay-color-theme');
+                document.documentElement.dataset.theme =
+                    validThemes.indexOf(colorTheme) !== -1 ? colorTheme : 'prism';
+            } catch (e) {
+                document.documentElement.classList.add('dark');
+                document.documentElement.dataset.theme = 'prism';
+            }
+        })();
+    </script>
+
+    {{ vite("resources/js/app.ts", "resources/js/pages/" ~ page.component ~ ".vue") }}
+    {{ inertia_head }}
+</head>
+
+<body class="bg-background text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
+    {{ inertia }}
+</body>
+
+</html>

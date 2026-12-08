@@ -1,0 +1,40 @@
+# Rust
+/target
+
+# Node and Vite
+/node_modules
+/.vite
+
+# Vite build output and dev server hot file
+/public/build
+/public/hot
+
+# Vite SSR bundle
+/bootstrap/ssr
+
+# Local environment
+.env
+/.cargo/config.local.toml
+
+# Editor / IDE
+/.vscode
+
+# Extra env variants (only exact `.env` is ignored right now)
+.env.*
+!.env.example
+
+# Logs and OS junk
+*.log
+.DS_Store
+Thumbs.db
+
+# AI assistant rules and skills
+/.agents
+/AGENTS.md
+/CLAUDE.md
+/.claude
+/.cursor
+/.gemini
+
+# Scripts
+/scripts

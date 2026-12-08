@@ -1,0 +1,23 @@
+mod ai_chunk_cache;
+mod deck;
+mod flashcard;
+mod quiz_explanation_cache;
+mod quiz_question;
+mod quiz_session_log;
+mod review_log;
+mod source;
+mod tag;
+mod user;
+mod user_setting;
+
+pub use ai_chunk_cache::AiChunkCache;
+pub use deck::{Deck, DeckFactory, DeckPolicy, DeckStatus, GenerationMode};
+pub use flashcard::{Flashcard, FlashcardFactory};
+pub use quiz_explanation_cache::QuizExplanationCache;
+pub use quiz_question::{MatchingPair, QuizQuestion, QuizQuestionFactory, QuizQuestionType};
+pub use quiz_session_log::QuizSessionLog;
+pub use review_log::{ReviewLog, ReviewRating};
+pub use source::{Source, SourceKind};
+pub use tag::{MAX_TAG_NAME_CHARS, Tag, TagFactory, TagPolicy, TagSummary, clean_tag_name, normalize_tag_name};
+pub use user::{User, UserFactory};
+pub use user_setting::{AiProvider, ResolvedAiSettings, UserSetting};
