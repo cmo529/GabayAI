@@ -1,4 +1,24 @@
-# GabayAI
+<p align="center">
+  <img src="public/favicon.svg" width="120" height="120" alt="GabayAI logo">
+</p>
+
+<h1 align="center">GabayAI</h1>
+
+<p align="center">
+  <em>Your AI study guide: turn notes into flashcards and quizzes.</em>
+</p>
+
+<p align="center">
+  <a href="https://skillicons.dev">
+    <img src="https://skillicons.dev/icons?i=rust,laravel,vue,ts,tailwind,vite,sqlite,nodejs" alt="Tech stack icons">
+  </a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Ollama-000000?style=for-the-badge&logo=ollama&logoColor=white" alt="Ollama">
+  <img src="https://img.shields.io/badge/Google%20Gemini-8E75B2?style=for-the-badge&logo=googlegemini&logoColor=white" alt="Google Gemini">
+  <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License">
+</p>
 
 **GabayAI** (from the Filipino word *gabay*, meaning "guide") is a self-hosted AI study companion. It turns your lecture notes, documents, slides, and photos into flashcard decks and quizzes, then helps you remember them with spaced repetition.
 
@@ -22,10 +42,11 @@ You can run it fully offline with a local [Ollama](https://ollama.com) model, or
 
 | Layer | Technology |
 | :--- | :--- |
-| Backend | [Laravel for Rust](https://laravel.com/rust/docs) (workflows, queues, Reverb broadcasting) |
-| Database | SQLite |
-| Frontend | Inertia + Vue 3 + TypeScript + Tailwind CSS (shadcn-vue / Reka UI components) |
-| AI | Ollama, Google AI Studio (Gemini API) |
+| Backend | <img src="https://skillicons.dev/icons?i=rust" width="20" alt=""> Rust · <img src="https://skillicons.dev/icons?i=laravel" width="20" alt=""> [Laravel for Rust](https://laravel.com/rust/docs) (workflows, queues, Reverb broadcasting) |
+| Database | <img src="https://skillicons.dev/icons?i=sqlite" width="20" alt=""> SQLite |
+| Frontend | <img src="https://skillicons.dev/icons?i=vue" width="20" alt=""> Vue 3 + Inertia · <img src="https://skillicons.dev/icons?i=ts" width="20" alt=""> TypeScript · <img src="https://skillicons.dev/icons?i=tailwind" width="20" alt=""> Tailwind CSS (shadcn-vue / Reka UI) |
+| Build | <img src="https://skillicons.dev/icons?i=vite" width="20" alt=""> Vite · <img src="https://skillicons.dev/icons?i=nodejs" width="20" alt=""> Node.js |
+| AI | <img src="https://cdn.simpleicons.org/ollama/888888" width="20" alt=""> Ollama · <img src="https://cdn.simpleicons.org/googlegemini" width="20" alt=""> Google AI Studio (Gemini API) |
 
 ## Requirements
 
