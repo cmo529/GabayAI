@@ -24,13 +24,8 @@ pub struct ExplainQuestionInput {
     pub selected_matches: Option<Vec<usize>>,
 }
 
-pub fn resolve_tutor_target(deck: &Deck, settings: &ResolvedAiSettings) -> (AiProvider, String) {
-    let deck_model = deck.model_name.trim();
-    if deck_model.is_empty() || deck_model == "json-import" {
-        return (settings.ai_provider, settings.active_default_model().to_owned());
-    }
-
-    (deck.ai_provider, deck_model.to_owned())
+pub fn resolve_tutor_target(settings: &ResolvedAiSettings) -> (AiProvider, String) {
+    (settings.ai_provider, settings.active_default_model().to_owned())
 }
 
 pub async fn store(
@@ -65,7 +60,7 @@ pub async fn store(
     }
 
     let settings = UserSetting::resolved_for_user(user.id).await?;
-    let (provider, model) = resolve_tutor_target(&deck, &settings);
+    let (provider, model) = resolve_tutor_target(&settings);
 
     let mut deltas = match provider {
         AiProvider::Ollama => {
@@ -167,14 +162,23 @@ fn parse_submitted_answer(
     question: &QuizQuestion,
     input: &ExplainQuestionInput,
 ) -> laravel::Result<SubmittedQuizAnswer> {
+    parse_submitted_answer_fields(
+        question,
+        input.selected_index,
+        input.selected_indices.as_deref(),
+        input.selected_matches.as_deref(),
+    )
+}
+
+pub(crate) fn parse_submitted_answer_fields(
+    question: &QuizQuestion,
+    selected_index: Option<u8>,
+    selected_indices: Option<&[u8]>,
+    selected_matches: Option<&[usize]>,
+) -> laravel::Result<SubmittedQuizAnswer> {
     match question.question_type {
         QuizQuestionType::SingleChoice | QuizQuestionType::TrueFalse => {
-            let selected = input.selected_index.or_else(|| {
-                input
-                    .selected_indices
-                    .as_deref()
-                    .and_then(|indices| indices.first().copied())
-            });
+            let selected = selected_index.or_else(|| selected_indices.and_then(|indices| indices.first().copied()));
 
             let Some(idx) = selected else {
                 return Err(crate::services::card_json::field_error(
@@ -194,9 +198,9 @@ fn parse_submitted_answer(
             Ok(SubmittedQuizAnswer::Single(idx))
         }
         QuizQuestionType::MultipleSelect => {
-            let raw = match input.selected_indices.as_deref() {
+            let raw = match selected_indices {
                 Some(indices) if !indices.is_empty() => indices.to_vec(),
-                _ => match input.selected_index {
+                _ => match selected_index {
                     Some(idx) => vec![idx],
                     None => {
                         return Err(crate::services::card_json::field_error(
@@ -225,7 +229,7 @@ fn parse_submitted_answer(
         }
         QuizQuestionType::Matching => {
             let pair_count = question.matching_pairs.0.len();
-            let Some(matches) = input.selected_matches.as_ref() else {
+            let Some(matches) = selected_matches else {
                 return Err(crate::services::card_json::field_error(
                     "selected_matches",
                     "Please match every item before requesting an explanation.",
@@ -242,12 +246,12 @@ fn parse_submitted_answer(
                 ));
             }
 
-            Ok(SubmittedQuizAnswer::Matching(matches.clone()))
+            Ok(SubmittedQuizAnswer::Matching(matches.to_vec()))
         }
     }
 }
 
-fn map_ai_stream_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> laravel::Error {
+pub(crate) fn map_ai_stream_error<E: std::error::Error + Send + Sync + 'static>(err: E) -> laravel::Error {
     let message = err.to_string();
     let wrapped: laravel::Error = err.into();
     laravel::abort_with(wrapped.status(), message)

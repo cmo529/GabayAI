@@ -10,6 +10,7 @@ pub mod google_ai_health;
 pub mod ollama_health;
 pub mod quiz_explanations;
 pub mod quiz_sessions;
+pub mod quiz_summaries;
 pub mod settings;
 pub mod study_sessions;
 pub mod tags;

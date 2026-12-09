@@ -10,10 +10,11 @@ use serde_json::{Value, json};
 
 use crate::models::{GenerationMode, QuizQuestion};
 use crate::services::ai::{
-    EXPLANATION_SYSTEM_PROMPT, ImageInput, StreamDelta, SubmittedQuizAnswer, TokenUsage, explanation_max_output_tokens,
-    explanation_schema, explanation_user_prompt, invalid_json_retry_prompt, strip_code_fences,
-    study_material_photo_user_prompt, study_material_system_prompt, study_material_user_prompt, truncate_error_body,
-    validate_and_normalize,
+    EXPLANATION_SYSTEM_PROMPT, ImageInput, QUIZ_SUMMARY_SYSTEM_PROMPT, QuizPerformanceItem, StreamDelta,
+    SubmittedQuizAnswer, TokenUsage, explanation_max_output_tokens, explanation_schema, explanation_user_prompt,
+    invalid_json_retry_prompt, quiz_summary_max_output_tokens, quiz_summary_schema, quiz_summary_user_prompt,
+    strip_code_fences, study_material_photo_user_prompt, study_material_system_prompt, study_material_user_prompt,
+    truncate_error_body, validate_and_normalize,
 };
 pub use crate::services::ai::{GeneratedChunkMaterial, GeneratedFlashcard, GeneratedQuizQuestion};
 
@@ -367,6 +368,55 @@ impl OllamaService {
                     {
                         "role": "system",
                         "content": EXPLANATION_SYSTEM_PROMPT
+                    },
+                    { "role": "user", "content": prompt }
+                ]
+            }))
+            .stream()
+            .await
+            .map_err(|err| classify_http_error(&base, model, err))?;
+
+        if response.failed() {
+            let status = response.status().as_u16();
+            let body = match response.into_response().await {
+                Ok(buffered) => buffered.text().into_owned(),
+                Err(_) => "Ollama rejected streaming request".to_owned(),
+            };
+
+            return Err(classify_status_error(status, &body, model, false));
+        }
+
+        Ok(response)
+    }
+
+    pub async fn start_quiz_summary_stream(
+        &self,
+        base_url: &str,
+        model: &str,
+        deck_title: &str,
+        items: &[QuizPerformanceItem],
+    ) -> Result<StreamedResponse, OllamaError> {
+        let base = Self::normalize_base_url(base_url)?;
+        let has_correct = items.iter().any(|item| item.is_correct);
+        let has_wrong = items.iter().any(|item| !item.is_correct);
+        let prompt = quiz_summary_user_prompt(deck_title, items);
+
+        let response = client::base_url(&base)
+            .accept_json()
+            .timeout(90.seconds())
+            .post("/api/chat")
+            .json(json!({
+                "model": model,
+                "stream": true,
+                "format": quiz_summary_schema(has_correct, has_wrong),
+                "options": {
+                    "temperature": 0.3,
+                    "num_predict": quiz_summary_max_output_tokens(has_correct, has_wrong)
+                },
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": QUIZ_SUMMARY_SYSTEM_PROMPT
                     },
                     { "role": "user", "content": prompt }
                 ]

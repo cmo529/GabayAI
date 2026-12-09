@@ -903,6 +903,13 @@ async fn retries_transient_google_ai_rate_limit_and_succeeds(_app: Application) 
 #[laravel::test]
 async fn quiz_explanation_returns_422_when_google_api_key_is_missing(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
+    create!(UserSetting {
+        user: &user,
+        ai_provider: AiProvider::GoogleAiStudio,
+        google_ai_default_model: "gemini-2.5-flash",
+    })
+    .await?;
+
     let deck = create!(Deck {
         user: &user,
         title: "Cloud Quiz",

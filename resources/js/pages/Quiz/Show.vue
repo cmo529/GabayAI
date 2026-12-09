@@ -7,6 +7,7 @@ import {
     CheckCircle2,
     History,
     Moon,
+    RefreshCw,
     RotateCcw,
     Sparkles,
     Sun,
@@ -37,6 +38,7 @@ import { readXsrfToken } from '@/lib/csrf';
 import type { QuizAnswer, SessionQuizQuestion, ShuffledRightItem } from '@/lib/quiz';
 import {
     buildExplainPayload,
+    buildQuizSummaryPayload,
     isAnswerCorrect,
     matchingScoreSummary,
     questionTypeLabel,
@@ -132,6 +134,7 @@ function scoreBadgeVariant(percent: number): 'success' | 'warning' | 'destructiv
 
 const sessionQuestions = ref<SessionQuizQuestion[]>(buildSessionQuestions(props.questions, false));
 const sessionLogs = ref<QuizSessionLog[]>([...props.session_logs]);
+const sessionMode = ref<'full' | 'missed'>('full');
 const currentIndex = ref(0);
 const answers = ref<Record<number, QuizAnswer>>({});
 const draftMultipleSelection = ref<number[]>([]);
@@ -152,6 +155,9 @@ const sessionExplanationCache = ref<Record<string, string>>({});
 const activeCachedExplanation = ref<string | null>(null);
 const explanationServedFromCache = ref(false);
 const activeExplanationCacheKey = ref<string | null>(null);
+const summaryVisible = ref(false);
+const summaryError = ref<string | null>(null);
+const cachedRunSummary = ref<string | null>(null);
 const breakdownFilter = ref<'all' | 'missed'>('all');
 let sessionSaveController: AbortController | null = null;
 
@@ -186,6 +192,34 @@ const {
 });
 
 const displayedExplanation = computed(() => activeCachedExplanation.value ?? streamedExplanation.value);
+
+const summaryUrl = computed(() => `/decks/${props.deck.id}/quiz/summaries`);
+
+const {
+    data: streamedSummary,
+    isFetching: isSummaryFetching,
+    isStreaming: isSummaryStreaming,
+    send: sendSummary,
+    cancel: cancelSummary,
+    clearData: clearSummaryData,
+} = useStream(summaryUrl, {
+    onFinish: () => {
+        if (streamedSummary.value.trim().length > 0 && !summaryError.value) {
+            cachedRunSummary.value = streamedSummary.value;
+        }
+    },
+    onError: (err) => {
+        if (!finished.value) return;
+        const message = parseUnknownErrorMessage(err, 'Could not load AI performance summary.');
+        summaryError.value = message;
+        notifyApiError(message, {
+            fallbackTitle: 'AI summary failed',
+            key: 'quiz-ai-summary',
+        });
+    },
+});
+
+const displayedSummary = computed(() => cachedRunSummary.value ?? streamedSummary.value);
 
 const currentQuestion = computed(() => sessionQuestions.value[currentIndex.value] ?? null);
 const currentAnswer = computed(() => (currentQuestion.value ? answers.value[currentQuestion.value.id] : undefined));
@@ -244,6 +278,10 @@ const wrongCount = computed(
         sessionQuestions.value.filter(
             (q) => answers.value[q.id] !== undefined && !isAnswerCorrect(q, answers.value[q.id]),
         ).length,
+);
+
+const missedQuestions = computed(() =>
+    sessionQuestions.value.filter((q) => answers.value[q.id] !== undefined && !isAnswerCorrect(q, answers.value[q.id])),
 );
 
 const remainingCount = computed(() => Math.max(0, sessionQuestions.value.length - answeredCount.value));
@@ -463,12 +501,13 @@ function nextQuestion(): void {
     }
 }
 
-function restartQuiz(): void {
+function startQuizRun(sourceQuestions: QuizQuestion[], mode: 'full' | 'missed'): void {
     sessionSaveController?.abort();
     sessionSaveController = null;
     savingSession.value = false;
     quizRunId.value += 1;
-    sessionQuestions.value = buildSessionQuestions(props.questions, true);
+    sessionMode.value = mode;
+    sessionQuestions.value = buildSessionQuestions(sourceQuestions, true);
     answers.value = {};
     currentIndex.value = 0;
     resetDraftForQuestion(sessionQuestions.value[0] ?? null);
@@ -480,8 +519,51 @@ function restartQuiz(): void {
     explanationServedFromCache.value = false;
     activeExplanationCacheKey.value = null;
     explainingQuestionId.value = null;
+    summaryVisible.value = false;
+    summaryError.value = null;
+    cachedRunSummary.value = null;
     cancel();
     clearData();
+    cancelSummary();
+    clearSummaryData();
+}
+
+function retakeFullQuiz(): void {
+    startQuizRun(props.questions, 'full');
+}
+
+function retakeMissedQuestions(): void {
+    const missedIds = new Set(missedQuestions.value.map((q) => q.id));
+    if (missedIds.size === 0) return;
+
+    const subset = props.questions.filter((q) => missedIds.has(q.id));
+    if (subset.length === 0) return;
+
+    startQuizRun(subset, 'missed');
+}
+
+function requestPerformanceSummary(forceRefresh = false): void {
+    const payload = buildQuizSummaryPayload(sessionQuestions.value, answers.value);
+    if (payload.results.length === 0) return;
+
+    summaryVisible.value = true;
+    summaryError.value = null;
+
+    if (!forceRefresh && cachedRunSummary.value) {
+        return;
+    }
+
+    cachedRunSummary.value = null;
+    cancelSummary();
+    clearSummaryData();
+    sendSummary(payload);
+}
+
+function hidePerformanceSummary(): void {
+    if (isSummaryFetching.value || isSummaryStreaming.value) {
+        cancelSummary();
+    }
+    summaryVisible.value = false;
 }
 
 function buildExplainCacheKey(question: SessionQuizQuestion, answer: QuizAnswer | undefined): string {
@@ -682,6 +764,7 @@ onMounted(() => window.addEventListener('keydown', handleKeydown));
 onBeforeUnmount(() => {
     window.removeEventListener('keydown', handleKeydown);
     cancel();
+    cancelSummary();
     sessionSaveController?.abort();
     sessionSaveController = null;
 });
@@ -708,6 +791,13 @@ onBeforeUnmount(() => {
                     <div class="flex min-w-0 items-center gap-2">
                         <BrandMark size="sm" :show-wordmark="false" class="hidden sm:inline-flex" />
                         <h1 class="truncate text-sm font-semibold text-foreground">{{ deck.title }}</h1>
+                        <Badge
+                            v-if="sessionMode === 'missed' && sessionQuestions.length > 0"
+                            variant="warning"
+                            class="hidden shrink-0 text-[11px] sm:inline-flex"
+                        >
+                            Missed Retake
+                        </Badge>
                         <Badge
                             v-if="sessionQuestions.length > 0 && !finished"
                             variant="outline"
@@ -1107,13 +1197,19 @@ onBeforeUnmount(() => {
                         <Card class="gap-4 py-5 shadow-xs">
                             <CardHeader class="px-5 text-center">
                                 <p class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                                    Quiz Results
+                                    {{ sessionMode === 'missed' ? 'Missed Questions Retake' : 'Quiz Results' }}
                                 </p>
                                 <p class="mt-1 font-mono text-5xl font-bold tracking-tight text-foreground">
                                     {{ scorePercent }}%
                                 </p>
                                 <p class="text-xs text-muted-foreground">
                                     {{ correctCount }} of {{ sessionQuestions.length }} answered correctly
+                                </p>
+                                <p
+                                    v-if="sessionMode === 'missed' && wrongCount === 0"
+                                    class="mt-1 text-xs font-medium text-success"
+                                >
+                                    All missed questions mastered!
                                 </p>
                             </CardHeader>
 
@@ -1151,9 +1247,23 @@ onBeforeUnmount(() => {
                                 </Alert>
 
                                 <div class="flex flex-col gap-2">
-                                    <Button type="button" class="w-full" @click="restartQuiz">
+                                    <Button
+                                        v-if="wrongCount > 0"
+                                        type="button"
+                                        class="w-full"
+                                        @click="retakeMissedQuestions"
+                                    >
+                                        <RefreshCw />
+                                        Retake Missed ({{ wrongCount }})
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        :variant="wrongCount > 0 ? 'secondary' : 'default'"
+                                        class="w-full"
+                                        @click="retakeFullQuiz"
+                                    >
                                         <RotateCcw />
-                                        Retake Quiz (Shuffled)
+                                        Retake Whole Quiz ({{ props.questions.length }})
                                     </Button>
                                     <Button as-child variant="outline" class="w-full">
                                         <Link :href="`/decks/${deck.id}`" prefetch>
@@ -1166,192 +1276,289 @@ onBeforeUnmount(() => {
                         </Card>
                     </div>
 
-                    <!-- Right Wide Question Breakdown -->
-                    <div class="flex min-w-0 flex-col gap-3">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <h2 class="text-sm font-semibold text-foreground">
-                                Question Breakdown ({{ filteredBreakdownQuestions.length }})
-                            </h2>
-                            <div class="flex items-center gap-1.5">
+                    <!-- Right Wide Performance Summary & Question Breakdown -->
+                    <div class="flex min-w-0 flex-col gap-4">
+                        <Card v-if="!summaryVisible" class="border-accent-border/70 bg-accent-tint/25 py-3.5 shadow-xs">
+                            <CardContent
+                                class="flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between"
+                            >
+                                <div class="flex min-w-0 items-start gap-2.5">
+                                    <Sparkles class="mt-0.5 size-4 shrink-0 text-brand-spark" />
+                                    <div class="min-w-0">
+                                        <p class="text-sm font-semibold text-foreground">Performance Summary</p>
+                                        <p class="text-xs text-muted-foreground">
+                                            Summarize what you did well, where you struggled, and what to focus on next.
+                                        </p>
+                                    </div>
+                                </div>
                                 <Button
                                     type="button"
-                                    size="xs"
-                                    :variant="breakdownFilter === 'all' ? 'default' : 'outline'"
-                                    @click="breakdownFilter = 'all'"
+                                    size="sm"
+                                    variant="outline"
+                                    class="shrink-0 bg-card/90 text-xs shadow-2xs hover:bg-card"
+                                    @click="requestPerformanceSummary(false)"
                                 >
-                                    All ({{ sessionQuestions.length }})
+                                    <Sparkles class="size-3.5 text-brand-spark" />
+                                    {{ cachedRunSummary ? 'Show Summary' : `Summarize with ${tutorProviderLabel}` }}
                                 </Button>
-                                <Button
-                                    type="button"
-                                    size="xs"
-                                    :variant="breakdownFilter === 'missed' ? 'default' : 'outline'"
-                                    @click="breakdownFilter = 'missed'"
-                                >
-                                    Missed ({{ wrongCount }})
-                                </Button>
-                            </div>
-                        </div>
-
-                        <Card v-if="filteredBreakdownQuestions.length === 0" class="py-8 text-center">
-                            <CardContent>
-                                <p class="text-sm font-medium text-foreground">Perfect score — no missed questions!</p>
                             </CardContent>
                         </Card>
 
-                        <div v-else class="grid grid-cols-1 gap-3 xl:grid-cols-2">
-                            <Card v-for="item in breakdownItems" :key="item.question.id" class="gap-3 py-4 shadow-xs">
-                                <CardContent class="flex flex-col gap-2.5 px-4">
-                                    <div class="flex items-start justify-between gap-3">
-                                        <div class="flex min-w-0 flex-col gap-1">
-                                            <Badge variant="secondary" class="w-fit text-[10px]">
-                                                {{ questionTypeLabel(item.question.question_type) }}
-                                            </Badge>
-                                            <p class="text-sm leading-snug font-semibold break-words text-foreground">
-                                                {{ item.number }}.
-                                                {{ item.question.question }}
-                                            </p>
-                                        </div>
-                                        <Badge :variant="item.correct ? 'success' : 'destructive'" class="shrink-0">
-                                            {{ item.correct ? 'Correct' : 'Missed' }}
-                                        </Badge>
-                                    </div>
-
-                                    <div class="flex flex-col gap-1.5 text-xs">
-                                        <template v-if="item.question.question_type === 'multiple_select'">
-                                            <div
-                                                v-if="item.answer !== undefined && !item.correct"
-                                                class="flex flex-col gap-0.5 text-destructive"
-                                            >
-                                                <p class="font-medium">Your answers:</p>
-                                                <ul class="list-disc pl-4 font-medium">
-                                                    <li
-                                                        v-for="idx in item.answer?.kind === 'multiple'
-                                                            ? item.answer.indices
-                                                            : []"
-                                                        :key="idx"
-                                                        class="break-words"
-                                                    >
-                                                        {{ item.question.options[idx] ?? `Option ${idx + 1}` }}
-                                                    </li>
-                                                </ul>
-                                            </div>
-                                            <div class="flex flex-col gap-0.5 text-foreground">
-                                                <p class="font-medium">Correct answers:</p>
-                                                <ul class="list-disc pl-4 font-semibold text-success">
-                                                    <li
-                                                        v-for="idx in item.correctIndices"
-                                                        :key="idx"
-                                                        class="break-words"
-                                                    >
-                                                        {{ item.question.options[idx] ?? `Option ${idx + 1}` }}
-                                                    </li>
-                                                </ul>
-                                            </div>
-                                        </template>
-
-                                        <template v-else-if="item.question.question_type === 'matching'">
-                                            <p
-                                                v-if="item.answer !== undefined && !item.correct"
-                                                class="break-words text-destructive"
-                                            >
-                                                Your answer:
-                                                <span class="font-medium">{{
-                                                    formatYourAnswerSummary(item.question)
-                                                }}</span>
-                                            </p>
-                                            <div class="flex flex-col gap-0.5 text-foreground">
-                                                <p class="font-medium">Correct matches:</p>
-                                                <ul class="flex flex-col gap-0.5 pl-1 font-semibold text-success">
-                                                    <li
-                                                        v-for="(pair, pairIdx) in item.question.matching_pairs"
-                                                        :key="pairIdx"
-                                                        class="break-words"
-                                                    >
-                                                        {{ pair.left }} → {{ pair.right }}
-                                                    </li>
-                                                </ul>
-                                            </div>
-                                        </template>
-
-                                        <template v-else>
-                                            <p
-                                                v-if="item.answer !== undefined && !item.correct"
-                                                class="break-words text-destructive"
-                                            >
-                                                Your answer:
-                                                <span class="font-medium">{{
-                                                    formatYourAnswerSummary(item.question)
-                                                }}</span>
-                                            </p>
-                                            <p class="break-words text-foreground">
-                                                Correct answer:
-                                                <span class="font-semibold text-success">
-                                                    {{ formatCorrectAnswerSummary(item.question) }}
-                                                </span>
-                                            </p>
-                                        </template>
-
-                                        <p
-                                            v-if="item.question.rationale"
-                                            class="pt-0.5 leading-relaxed break-words text-muted-foreground"
-                                        >
-                                            {{ item.question.rationale }}
+                        <Card v-else class="gap-0 overflow-hidden py-0 shadow-xs">
+                            <CardHeader
+                                class="flex flex-row items-center justify-between gap-2 border-b border-border bg-accent-tint/35 px-4 py-3"
+                            >
+                                <div class="flex min-w-0 items-center gap-2">
+                                    <Sparkles
+                                        :animate="isSummaryFetching || isSummaryStreaming"
+                                        class="size-4 shrink-0 text-brand-spark"
+                                    />
+                                    <div class="min-w-0">
+                                        <CardTitle class="truncate text-sm">Performance Summary</CardTitle>
+                                        <p class="truncate font-mono text-[11px] text-muted-foreground">
+                                            {{ tutorHeading }} · {{ props.tutor_model }}
                                         </p>
                                     </div>
-
-                                    <div v-if="!item.correct" class="pt-1">
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="xs"
-                                            class="h-8 w-full justify-center sm:h-6 sm:w-auto"
-                                            :disabled="isFetching || isStreaming"
-                                            @click="explainWithAi(item.question)"
-                                        >
-                                            <Sparkles
-                                                :animate="
-                                                    explainingQuestionId === item.question.id &&
-                                                    (isFetching || isStreaming)
-                                                "
-                                            />
-                                            Explain with {{ tutorProviderLabel }}
-                                        </Button>
-                                    </div>
-
-                                    <ScrollArea
+                                </div>
+                                <div class="flex shrink-0 items-center gap-1.5">
+                                    <Button
                                         v-if="
-                                            explainingQuestionId === item.question.id &&
-                                            (isFetching || isStreaming || displayedExplanation || streamError)
+                                            !isSummaryFetching &&
+                                            !isSummaryStreaming &&
+                                            (displayedSummary || summaryError)
                                         "
-                                        type="auto"
-                                        class="max-h-80 rounded-md border border-border bg-muted/50"
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        class="h-7 gap-1 px-2 text-[11px]"
+                                        @click="requestPerformanceSummary(true)"
                                     >
-                                        <div class="p-3 pr-4">
-                                            <div
-                                                v-if="explanationServedFromCache && displayedExplanation"
-                                                class="mb-1.5 flex items-center"
-                                            >
-                                                <Badge variant="secondary" class="h-4 px-1.5 text-[10px] font-medium">
-                                                    Cached
-                                                </Badge>
-                                            </div>
-                                            <p
-                                                v-if="isFetching && !displayedExplanation"
-                                                class="text-xs text-muted-foreground"
-                                            >
-                                                {{ tutorThinkingLabel }}
-                                            </p>
-                                            <p
-                                                v-else-if="streamError && !displayedExplanation"
-                                                class="text-xs text-destructive"
-                                            >
-                                                {{ streamError }}
-                                            </p>
-                                            <MarkdownContent v-else :content="displayedExplanation" size="xs" />
-                                        </div>
-                                    </ScrollArea>
+                                        <RefreshCw class="size-3" />
+                                        Regenerate
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        aria-label="Hide performance summary"
+                                        @click="hidePerformanceSummary"
+                                    >
+                                        <X />
+                                    </Button>
+                                </div>
+                            </CardHeader>
+                            <CardContent class="p-4">
+                                <p v-if="isSummaryFetching && !displayedSummary" class="text-xs text-muted-foreground">
+                                    {{ tutorThinkingLabel }} Analyzing your {{ sessionQuestions.length }} answers…
+                                </p>
+                                <Alert
+                                    v-else-if="summaryError && !displayedSummary"
+                                    variant="destructive"
+                                    class="py-2.5"
+                                >
+                                    <AlertDescription class="text-xs">{{ summaryError }}</AlertDescription>
+                                </Alert>
+                                <MarkdownContent v-else :content="displayedSummary" />
+                            </CardContent>
+                        </Card>
+
+                        <div class="flex min-w-0 flex-col gap-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="text-sm font-semibold text-foreground">
+                                    Question Breakdown ({{ filteredBreakdownQuestions.length }})
+                                </h2>
+                                <div class="flex items-center gap-1.5">
+                                    <Button
+                                        type="button"
+                                        size="xs"
+                                        :variant="breakdownFilter === 'all' ? 'default' : 'outline'"
+                                        @click="breakdownFilter = 'all'"
+                                    >
+                                        All ({{ sessionQuestions.length }})
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        size="xs"
+                                        :variant="breakdownFilter === 'missed' ? 'default' : 'outline'"
+                                        @click="breakdownFilter = 'missed'"
+                                    >
+                                        Missed ({{ wrongCount }})
+                                    </Button>
+                                </div>
+                            </div>
+
+                            <Card v-if="filteredBreakdownQuestions.length === 0" class="py-8 text-center">
+                                <CardContent>
+                                    <p class="text-sm font-medium text-foreground">
+                                        Perfect score — no missed questions!
+                                    </p>
                                 </CardContent>
                             </Card>
+
+                            <div v-else class="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                                <Card
+                                    v-for="item in breakdownItems"
+                                    :key="item.question.id"
+                                    class="gap-3 py-4 shadow-xs"
+                                >
+                                    <CardContent class="flex flex-col gap-2.5 px-4">
+                                        <div class="flex items-start justify-between gap-3">
+                                            <div class="flex min-w-0 flex-col gap-1">
+                                                <Badge variant="secondary" class="w-fit text-[10px]">
+                                                    {{ questionTypeLabel(item.question.question_type) }}
+                                                </Badge>
+                                                <p
+                                                    class="text-sm leading-snug font-semibold break-words text-foreground"
+                                                >
+                                                    {{ item.number }}.
+                                                    {{ item.question.question }}
+                                                </p>
+                                            </div>
+                                            <Badge :variant="item.correct ? 'success' : 'destructive'" class="shrink-0">
+                                                {{ item.correct ? 'Correct' : 'Missed' }}
+                                            </Badge>
+                                        </div>
+
+                                        <div class="flex flex-col gap-1.5 text-xs">
+                                            <template v-if="item.question.question_type === 'multiple_select'">
+                                                <div
+                                                    v-if="item.answer !== undefined && !item.correct"
+                                                    class="flex flex-col gap-0.5 text-destructive"
+                                                >
+                                                    <p class="font-medium">Your answers:</p>
+                                                    <ul class="list-disc pl-4 font-medium">
+                                                        <li
+                                                            v-for="idx in item.answer?.kind === 'multiple'
+                                                                ? item.answer.indices
+                                                                : []"
+                                                            :key="idx"
+                                                            class="break-words"
+                                                        >
+                                                            {{ item.question.options[idx] ?? `Option ${idx + 1}` }}
+                                                        </li>
+                                                    </ul>
+                                                </div>
+                                                <div class="flex flex-col gap-0.5 text-foreground">
+                                                    <p class="font-medium">Correct answers:</p>
+                                                    <ul class="list-disc pl-4 font-semibold text-success">
+                                                        <li
+                                                            v-for="idx in item.correctIndices"
+                                                            :key="idx"
+                                                            class="break-words"
+                                                        >
+                                                            {{ item.question.options[idx] ?? `Option ${idx + 1}` }}
+                                                        </li>
+                                                    </ul>
+                                                </div>
+                                            </template>
+
+                                            <template v-else-if="item.question.question_type === 'matching'">
+                                                <p
+                                                    v-if="item.answer !== undefined && !item.correct"
+                                                    class="break-words text-destructive"
+                                                >
+                                                    Your answer:
+                                                    <span class="font-medium">{{
+                                                        formatYourAnswerSummary(item.question)
+                                                    }}</span>
+                                                </p>
+                                                <div class="flex flex-col gap-0.5 text-foreground">
+                                                    <p class="font-medium">Correct matches:</p>
+                                                    <ul class="flex flex-col gap-0.5 pl-1 font-semibold text-success">
+                                                        <li
+                                                            v-for="(pair, pairIdx) in item.question.matching_pairs"
+                                                            :key="pairIdx"
+                                                            class="break-words"
+                                                        >
+                                                            {{ pair.left }} → {{ pair.right }}
+                                                        </li>
+                                                    </ul>
+                                                </div>
+                                            </template>
+
+                                            <template v-else>
+                                                <p
+                                                    v-if="item.answer !== undefined && !item.correct"
+                                                    class="break-words text-destructive"
+                                                >
+                                                    Your answer:
+                                                    <span class="font-medium">{{
+                                                        formatYourAnswerSummary(item.question)
+                                                    }}</span>
+                                                </p>
+                                                <p class="break-words text-foreground">
+                                                    Correct answer:
+                                                    <span class="font-semibold text-success">
+                                                        {{ formatCorrectAnswerSummary(item.question) }}
+                                                    </span>
+                                                </p>
+                                            </template>
+
+                                            <p
+                                                v-if="item.question.rationale"
+                                                class="pt-0.5 leading-relaxed break-words text-muted-foreground"
+                                            >
+                                                {{ item.question.rationale }}
+                                            </p>
+                                        </div>
+
+                                        <div v-if="!item.correct" class="pt-1">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="xs"
+                                                class="h-8 w-full justify-center sm:h-6 sm:w-auto"
+                                                :disabled="isFetching || isStreaming"
+                                                @click="explainWithAi(item.question)"
+                                            >
+                                                <Sparkles
+                                                    :animate="
+                                                        explainingQuestionId === item.question.id &&
+                                                        (isFetching || isStreaming)
+                                                    "
+                                                />
+                                                Explain with {{ tutorProviderLabel }}
+                                            </Button>
+                                        </div>
+
+                                        <ScrollArea
+                                            v-if="
+                                                explainingQuestionId === item.question.id &&
+                                                (isFetching || isStreaming || displayedExplanation || streamError)
+                                            "
+                                            type="auto"
+                                            class="max-h-80 rounded-md border border-border bg-muted/50"
+                                        >
+                                            <div class="p-3 pr-4">
+                                                <div
+                                                    v-if="explanationServedFromCache && displayedExplanation"
+                                                    class="mb-1.5 flex items-center"
+                                                >
+                                                    <Badge
+                                                        variant="secondary"
+                                                        class="h-4 px-1.5 text-[10px] font-medium"
+                                                    >
+                                                        Cached
+                                                    </Badge>
+                                                </div>
+                                                <p
+                                                    v-if="isFetching && !displayedExplanation"
+                                                    class="text-xs text-muted-foreground"
+                                                >
+                                                    {{ tutorThinkingLabel }}
+                                                </p>
+                                                <p
+                                                    v-else-if="streamError && !displayedExplanation"
+                                                    class="text-xs text-destructive"
+                                                >
+                                                    {{ streamError }}
+                                                </p>
+                                                <MarkdownContent v-else :content="displayedExplanation" size="xs" />
+                                            </div>
+                                        </ScrollArea>
+                                    </CardContent>
+                                </Card>
+                            </div>
                         </div>
                     </div>
                 </div>

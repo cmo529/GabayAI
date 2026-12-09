@@ -11,10 +11,11 @@ use serde_json::{Value, json};
 use crate::config::services::GoogleAiStudio;
 use crate::models::{GenerationMode, QuizQuestion};
 use crate::services::ai::{
-    EXPLANATION_SYSTEM_PROMPT, ImageInput, StreamDelta, SubmittedQuizAnswer, TokenUsage, explanation_max_output_tokens,
-    explanation_schema, explanation_user_prompt, invalid_json_retry_prompt, strip_code_fences,
-    study_material_photo_user_prompt, study_material_system_prompt, study_material_user_prompt, truncate_error_body,
-    validate_and_normalize,
+    EXPLANATION_SYSTEM_PROMPT, ImageInput, QUIZ_SUMMARY_SYSTEM_PROMPT, QuizPerformanceItem, StreamDelta,
+    SubmittedQuizAnswer, TokenUsage, explanation_max_output_tokens, explanation_schema, explanation_user_prompt,
+    invalid_json_retry_prompt, quiz_summary_max_output_tokens, quiz_summary_schema, quiz_summary_user_prompt,
+    strip_code_fences, study_material_photo_user_prompt, study_material_system_prompt, study_material_user_prompt,
+    truncate_error_body, validate_and_normalize,
 };
 pub use crate::services::ai::{GeneratedChunkMaterial, GeneratedFlashcard, GeneratedQuizQuestion};
 
@@ -135,6 +136,7 @@ struct UsageMetadata {
 pub enum GeminiTask {
     StudyMaterial,
     Explanation,
+    QuizSummary,
 }
 
 #[derive(Deserialize)]
@@ -274,11 +276,12 @@ impl GoogleAiStudioService {
         }
 
         if normalized.starts_with("gemini-3") {
-            let level = if normalized.contains("flash") && task == GeminiTask::Explanation {
-                "MINIMAL"
-            } else {
-                "LOW"
-            };
+            let level =
+                if normalized.contains("flash") && matches!(task, GeminiTask::Explanation | GeminiTask::QuizSummary) {
+                    "MINIMAL"
+                } else {
+                    "LOW"
+                };
             return Some(json!({ "thinkingLevel": level }));
         }
 
@@ -536,6 +539,74 @@ impl GoogleAiStudioService {
             .json(json!({
                 "systemInstruction": {
                     "parts": [{ "text": EXPLANATION_SYSTEM_PROMPT }]
+                },
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{ "text": prompt }]
+                    }
+                ],
+                "generationConfig": Value::Object(generation_config),
+            }))
+            .stream()
+            .await
+            .map_err(|err| classify_http_error(&base, &model_id, err))?;
+
+        if response.failed() {
+            let status = response.status().as_u16();
+            let body = match response.into_response().await {
+                Ok(buffered) => buffered.text().into_owned(),
+                Err(_) => "Google AI Studio rejected streaming request".to_owned(),
+            };
+
+            return Err(classify_status_error(status, &body, &model_id));
+        }
+
+        Ok(response)
+    }
+
+    pub async fn start_quiz_summary_stream(
+        &self,
+        api_key: &str,
+        model: &str,
+        deck_title: &str,
+        items: &[QuizPerformanceItem],
+    ) -> Result<StreamedResponse, GoogleAiStudioError> {
+        let key = require_api_key(api_key)?;
+        let model_id = Self::normalize_model_id(model)?;
+        let app_config = laravel::config();
+        let config = app_config.section::<GoogleAiStudio>();
+        let base = Self::normalize_base_url(&config.base_url)?;
+
+        let has_correct = items.iter().any(|item| item.is_correct);
+        let has_wrong = items.iter().any(|item| !item.is_correct);
+        let prompt = quiz_summary_user_prompt(deck_title, items);
+        let endpoint = format!("/v1beta/models/{model_id}:streamGenerateContent");
+
+        let mut generation_config = serde_json::Map::new();
+        generation_config.insert("temperature".to_owned(), json!(0.3));
+        generation_config.insert(
+            "maxOutputTokens".to_owned(),
+            json!(quiz_summary_max_output_tokens(has_correct, has_wrong)),
+        );
+        generation_config.insert("responseMimeType".to_owned(), json!("application/json"));
+        generation_config.insert(
+            "responseJsonSchema".to_owned(),
+            quiz_summary_schema(has_correct, has_wrong),
+        );
+        if let Some(thinking) = Self::thinking_config_for_model(&model_id, GeminiTask::QuizSummary) {
+            generation_config.insert("thinkingConfig".to_owned(), thinking);
+        }
+
+        let response = client::base_url(&base)
+            .header("x-goog-api-key", key)
+            .accept("text/event-stream")
+            .timeout(90.seconds())
+            .post(&endpoint)
+            .query([("alt", "sse")])
+            .json(json!({
+                "systemInstruction": {
+                    "parts": [{ "text": QUIZ_SUMMARY_SYSTEM_PROMPT }]
                 },
                 "contents": [
                     {

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     ai_cache, dashboard, deck_card_exports, deck_card_imports, deck_imports, deck_retries, decks, flashcard_reviews,
-    google_ai_health, ollama_health, quiz_explanations, quiz_sessions, settings, study_sessions, tags,
+    google_ai_health, ollama_health, quiz_explanations, quiz_sessions, quiz_summaries, settings, study_sessions, tags,
 };
 
 pub fn routes(route: &mut Router) {
@@ -34,6 +34,7 @@ pub fn routes(route: &mut Router) {
 
         route.get("/decks/{deck}/quiz", quiz_sessions::show);
         route.post("/decks/{deck}/quiz", quiz_sessions::store);
+        route.post("/decks/{deck}/quiz/summaries", quiz_summaries::store);
         route.post("/quiz-questions/{quiz_question}/explanations", quiz_explanations::store);
 
         route.post("/tags", tags::store);

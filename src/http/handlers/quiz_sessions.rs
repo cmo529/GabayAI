@@ -41,7 +41,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, deck: Deck) -> larav
 
     shuffle_slice(&mut questions);
 
-    let (tutor_provider, tutor_model) = resolve_tutor_target(&deck, &settings);
+    let (tutor_provider, tutor_model) = resolve_tutor_target(&settings);
 
     Ok(inertia::render(
         "Quiz/Show",

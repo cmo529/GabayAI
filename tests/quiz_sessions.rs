@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use app::models::{Deck, QuizQuestion, QuizSessionLog, User};
+use app::models::{AiProvider, Deck, DeckStatus, QuizQuestion, QuizSessionLog, User, UserSetting};
+use app::services::ai::{QuizSummaryStreamFormatter, quiz_summary_max_output_tokens};
+use laravel::http::client;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
@@ -275,6 +277,428 @@ async fn quiz_explanation_rejects_duplicate_matches_and_oversized_indices(app: A
         .await
         .assert_unprocessable()
         .assert_invalid(&["selected_indices"]);
+
+    Ok(())
+}
+
+#[test]
+fn quiz_summary_stream_formatter_formats_sections_handles_splits_and_passthrough() {
+    let mut formatter = QuizSummaryStreamFormatter::new(true);
+    let parts = [
+        "  {",
+        "\"strengths\":[\"  Strong grasp of \\\"TCP\\\"\\n",
+        "handshakes \\uD83D",
+        "\\uDE00  \",\"\",\"UDP basics\"],",
+        "\"weaknesses\":[],",
+        "\"ignored\":{\"nested\":[1,2]},",
+        "\"weaknesses\":[\"Confused DNS and ARP\"],",
+        "\"focus_areas\":[\"Review port numbers\\u2014especially 53 & 80\"]}",
+    ];
+
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(&formatter.push(part));
+    }
+    out.push_str(&formatter.finish());
+
+    assert_eq!(
+        out,
+        concat!(
+            "### What You Did Well\n",
+            "- Strong grasp of \"TCP\" handshakes 😀\n",
+            "- UDP basics\n\n",
+            "### Areas to Improve\n",
+            "- Confused DNS and ARP\n\n",
+            "### What to Focus On Next\n",
+            "- Review port numbers—especially 53 & 80"
+        )
+    );
+
+    let mut perfect = QuizSummaryStreamFormatter::new(false);
+    let perfect_out = format!(
+        "{}{}",
+        perfect.push(r#"{"strengths":"Solid mastery of OS paging.","weaknesses":[],"focus_areas":["Try spaced recall in 3 days"]}"#),
+        perfect.finish()
+    );
+    assert_eq!(
+        perfect_out,
+        "### What You Did Well\n- Solid mastery of OS paging.\n\n### Next Steps to Keep It Fresh\n- Try spaced recall in 3 days"
+    );
+
+    let mut passthrough = QuizSummaryStreamFormatter::new(true);
+    let plain = format!(
+        "{}{}{}",
+        passthrough.push("Great "),
+        passthrough.push("work!"),
+        passthrough.finish()
+    );
+    assert_eq!(plain, "Great work!");
+}
+
+#[laravel::test]
+async fn quiz_summary_streams_google_ai_analysis_with_strict_schema(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    create!(UserSetting {
+        user: &user,
+        ai_provider: AiProvider::GoogleAiStudio,
+        google_ai_api_key: Some("AIzaSummaryKey".to_owned()),
+        google_ai_default_model: "gemini-2.5-flash",
+    })
+    .await?;
+
+    let deck = create!(Deck {
+        user: &user,
+        title: "Networking Fundamentals",
+        ai_provider: AiProvider::GoogleAiStudio,
+        model_name: "gemini-2.5-flash",
+        status: DeckStatus::Ready,
+        total_chunks: 1,
+        completed_chunks: 1,
+    })
+    .await?;
+
+    let single_q = QuizQuestion::factory().for_(QuizQuestion::deck, &deck).create().await?;
+    let multi_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &deck)
+        .multiple_select()
+        .create()
+        .await?;
+    let tf_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &deck)
+        .true_false()
+        .create()
+        .await?;
+    let match_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &deck)
+        .matching()
+        .create()
+        .await?;
+
+    let sse_body = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"strengths\\\":[\\\"Good recall on single-choice and true/false facts.\\\"],\"}]}}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\\\"weaknesses\\\":[\\\"Missed multi-select traits and protocol matching.\\\"],\\\"focus_areas\\\":[\\\"Review protocol roles and multi-trait definitions.\\\"]}\"}]}}]}\n\n",
+    );
+
+    let http = client::fake()
+        .with(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent*",
+            client::response()
+                .header("content-type", "text/event-stream")
+                .body(sse_body),
+        )
+        .prevent_stray_requests();
+
+    app.post(format!("/decks/{}/quiz/summaries", deck.id))
+        .acting_as(&user)
+        .json(json!({
+            "results": [
+                { "question_id": single_q.id, "selected_index": 0 },
+                { "question_id": multi_q.id, "selected_indices": [0] },
+                { "question_id": tf_q.id, "selected_index": 0 },
+                { "question_id": match_q.id, "selected_matches": [1, 0, 2] }
+            ]
+        }))
+        .await
+        .assert_ok()
+        .assert_see("### What You Did Well")
+        .assert_see("- Good recall on single-choice and true/false facts.")
+        .assert_see("### Areas to Improve")
+        .assert_see("- Missed multi-select traits and protocol matching.")
+        .assert_see("### What to Focus On Next")
+        .assert_see("- Review protocol roles and multi-trait definitions.");
+
+    http.assert_sent_count(1);
+    http.assert_sent(|req| {
+        let cfg = &req.data()["generationConfig"];
+        cfg["responseMimeType"] == "application/json"
+            && cfg["maxOutputTokens"] == quiz_summary_max_output_tokens(true, true)
+            && cfg["thinkingConfig"]["thinkingBudget"] == 0
+            && cfg["responseJsonSchema"]["required"] == json!(["strengths", "weaknesses", "focus_areas"])
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn quiz_summary_streams_ollama_perfect_score_summary(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let deck = create!(Deck {
+        user: &user,
+        title: "Ollama Mastery Deck",
+        ai_provider: AiProvider::Ollama,
+        model_name: "llama3.2",
+        status: DeckStatus::Ready,
+        total_chunks: 1,
+        completed_chunks: 1,
+    })
+    .await?;
+
+    let single_q = QuizQuestion::factory().for_(QuizQuestion::deck, &deck).create().await?;
+    let match_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &deck)
+        .matching()
+        .create()
+        .await?;
+
+    let ndjson_body = concat!(
+        "{\"message\":{\"content\":\"{\\\"strengths\\\":[\\\"Accurate protocol matching\\\"],\"},\"done\":false}\n",
+        "{\"message\":{\"content\":\"\\\"focus_areas\\\":[\\\"Revisit flashcards in 3 days\\\"]}\"},\"done\":true}\n",
+    );
+
+    let http = client::fake()
+        .with(
+            "http://localhost:11434/api/chat",
+            client::response()
+                .header("content-type", "application/x-ndjson")
+                .body(ndjson_body),
+        )
+        .prevent_stray_requests();
+
+    app.post(format!("/decks/{}/quiz/summaries", deck.id))
+        .acting_as(&user)
+        .json(json!({
+            "results": [
+                { "question_id": single_q.id, "selected_index": 0 },
+                { "question_id": match_q.id, "selected_matches": [0, 1, 2] }
+            ]
+        }))
+        .await
+        .assert_ok()
+        .assert_see("### What You Did Well")
+        .assert_see("- Accurate protocol matching")
+        .assert_see("### Next Steps to Keep It Fresh")
+        .assert_see("- Revisit flashcards in 3 days");
+
+    http.assert_sent_count(1);
+    http.assert_sent(|req| {
+        req.data()["format"]["required"] == json!(["strengths", "focus_areas"])
+            && req.data()["options"]["num_predict"] == quiz_summary_max_output_tokens(true, false)
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn quiz_summary_validates_payload_and_enforces_deck_ownership(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let other = User::factory().create().await?;
+
+    let owner_deck = Deck::factory().for_(Deck::user, &owner).create().await?;
+    let other_deck = Deck::factory().for_(Deck::user, &other).create().await?;
+
+    let owner_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &owner_deck)
+        .create()
+        .await?;
+    let owner_match_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &owner_deck)
+        .matching()
+        .create()
+        .await?;
+    let other_q = QuizQuestion::factory()
+        .for_(QuizQuestion::deck, &other_deck)
+        .create()
+        .await?;
+
+    app.post(format!("/decks/{}/quiz/summaries", owner_deck.id))
+        .json(json!({ "results": [{ "question_id": owner_q.id, "selected_index": 0 }] }))
+        .await
+        .assert_unauthorized();
+
+    app.post(format!("/decks/{}/quiz/summaries", owner_deck.id))
+        .acting_as(&other)
+        .json(json!({ "results": [{ "question_id": owner_q.id, "selected_index": 0 }] }))
+        .await
+        .assert_not_found();
+
+    app.post(format!("/decks/{}/quiz/summaries", owner_deck.id))
+        .acting_as(&owner)
+        .json(json!({ "results": [] }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["results"]);
+
+    app.post(format!("/decks/{}/quiz/summaries", owner_deck.id))
+        .acting_as(&owner)
+        .json(json!({
+            "results": [
+                { "question_id": owner_q.id, "selected_index": 0 },
+                { "question_id": owner_q.id, "selected_index": 1 }
+            ]
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["results"]);
+
+    app.post(format!("/decks/{}/quiz/summaries", owner_deck.id))
+        .acting_as(&owner)
+        .json(json!({
+            "results": [{ "question_id": other_q.id, "selected_index": 0 }]
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["results"]);
+
+    app.post(format!("/decks/{}/quiz/summaries", owner_deck.id))
+        .acting_as(&owner)
+        .json(json!({
+            "results": [{ "question_id": owner_match_q.id, "selected_matches": [0, 0, 0] }]
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["selected_matches"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn quiz_tutor_follows_user_settings_instead_of_deck_provider(app: Application) -> laravel::Result<()> {
+    {
+        let ollama_user = User::factory().create().await?;
+        create!(UserSetting {
+            user: &ollama_user,
+            ai_provider: AiProvider::Ollama,
+            default_model: "qwen2.5:7b",
+        })
+        .await?;
+
+        let deck = create!(Deck {
+            user: &ollama_user,
+            title: "Google Deck With Ollama Settings",
+            ai_provider: AiProvider::GoogleAiStudio,
+            model_name: "gemini-2.5-flash",
+            status: DeckStatus::Ready,
+            total_chunks: 1,
+            completed_chunks: 1,
+        })
+        .await?;
+        let question = QuizQuestion::factory().for_(QuizQuestion::deck, &deck).create().await?;
+
+        app.get(format!("/decks/{}/quiz", deck.id))
+            .acting_as(&ollama_user)
+            .await
+            .assert_inertia()
+            .component("Quiz/Show")
+            .equals("tutor_provider", "ollama")
+            .equals("tutor_model", "qwen2.5:7b");
+
+        let explain_ndjson =
+            "{\"message\":{\"content\":\"{\\\"why_correct\\\":\\\"Ollama explained this.\\\"}\"},\"done\":true}\n";
+        let summary_ndjson =
+            "{\"message\":{\"content\":\"{\\\"strengths\\\":[\\\"Good recall\\\"],\\\"focus_areas\\\":[\\\"Keep practicing\\\"]}\"},\"done\":true}\n";
+
+        let http = client::fake()
+            .with(
+                "http://localhost:11434/api/chat",
+                client::sequence()
+                    .push(
+                        client::response()
+                            .header("content-type", "application/x-ndjson")
+                            .body(explain_ndjson),
+                    )
+                    .push(
+                        client::response()
+                            .header("content-type", "application/x-ndjson")
+                            .body(summary_ndjson),
+                    ),
+            )
+            .prevent_stray_requests();
+
+        app.post(format!("/quiz-questions/{}/explanations", question.id))
+            .acting_as(&ollama_user)
+            .json(json!({ "selected_index": 0 }))
+            .await
+            .assert_ok()
+            .assert_see("Ollama explained this.");
+
+        app.post(format!("/decks/{}/quiz/summaries", deck.id))
+            .acting_as(&ollama_user)
+            .json(json!({
+                "results": [{ "question_id": question.id, "selected_index": 0 }]
+            }))
+            .await
+            .assert_ok()
+            .assert_see("Good recall");
+
+        http.assert_sent_count(2);
+        http.assert_sent(|req| {
+            req.url() == "http://localhost:11434/api/chat" && req.data()["model"] == "qwen2.5:7b"
+        });
+    }
+
+    {
+        let google_user = User::factory().create().await?;
+        create!(UserSetting {
+            user: &google_user,
+            ai_provider: AiProvider::GoogleAiStudio,
+            google_ai_api_key: Some("AIzaTutorKey".to_owned()),
+            google_ai_default_model: "gemini-2.5-flash-lite",
+        })
+        .await?;
+
+        let deck = create!(Deck {
+            user: &google_user,
+            title: "Ollama Deck With Google Settings",
+            ai_provider: AiProvider::Ollama,
+            model_name: "llama3.2",
+            status: DeckStatus::Ready,
+            total_chunks: 1,
+            completed_chunks: 1,
+        })
+        .await?;
+        let question = QuizQuestion::factory().for_(QuizQuestion::deck, &deck).create().await?;
+
+        app.get(format!("/decks/{}/quiz", deck.id))
+            .acting_as(&google_user)
+            .await
+            .assert_inertia()
+            .component("Quiz/Show")
+            .equals("tutor_provider", "google_ai_studio")
+            .equals("tutor_model", "gemini-2.5-flash-lite");
+
+        let explain_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"why_correct\\\":\\\"Google AI explained this.\\\"}\"}]}}]}\n\n";
+        let summary_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"strengths\\\":[\\\"Strong grasp\\\"],\\\"focus_areas\\\":[\\\"Review tomorrow\\\"]}\"}]}}]}\n\n";
+
+        let http = client::fake()
+            .with(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:streamGenerateContent*",
+                client::sequence()
+                    .push(
+                        client::response()
+                            .header("content-type", "text/event-stream")
+                            .body(explain_sse),
+                    )
+                    .push(
+                        client::response()
+                            .header("content-type", "text/event-stream")
+                            .body(summary_sse),
+                    ),
+            )
+            .prevent_stray_requests();
+
+        app.post(format!("/quiz-questions/{}/explanations", question.id))
+            .acting_as(&google_user)
+            .json(json!({ "selected_index": 0 }))
+            .await
+            .assert_ok()
+            .assert_see("Google AI explained this.");
+
+        app.post(format!("/decks/{}/quiz/summaries", deck.id))
+            .acting_as(&google_user)
+            .json(json!({
+                "results": [{ "question_id": question.id, "selected_index": 0 }]
+            }))
+            .await
+            .assert_ok()
+            .assert_see("Strong grasp");
+
+        http.assert_sent_count(2);
+        http.assert_sent(|req| {
+            req.url()
+                .contains("/models/gemini-2.5-flash-lite:streamGenerateContent")
+                && req.has_header("x-goog-api-key", "AIzaTutorKey")
+        });
+    }
 
     Ok(())
 }

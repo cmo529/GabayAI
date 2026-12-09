@@ -124,6 +124,33 @@ export function buildExplainPayload(question: QuizQuestion, answer: QuizAnswer |
     };
 }
 
+export interface QuizSummaryResultPayload {
+    question_id: number;
+    selected_index?: number;
+    selected_indices?: number[];
+    selected_matches?: number[];
+}
+
+export function buildQuizSummaryPayload(
+    questions: QuizQuestion[],
+    answers: Record<number, QuizAnswer>,
+): { results: QuizSummaryResultPayload[] } {
+    const results: QuizSummaryResultPayload[] = [];
+
+    for (const question of questions) {
+        const answer = answers[question.id];
+        if (!answer) continue;
+
+        const answerPayload = buildExplainPayload(question, answer) as Omit<QuizSummaryResultPayload, 'question_id'>;
+        results.push({
+            question_id: question.id,
+            ...answerPayload,
+        });
+    }
+
+    return { results };
+}
+
 export function deterministicShuffledIndices(count: number, seed: number): number[] {
     const indices = Array.from({ length: count }, (_, i) => i);
     if (count < 2) {

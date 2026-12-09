@@ -59,6 +59,12 @@ pub fn study_material_system_prompt(mode: GenerationMode) -> &'static str {
 pub const EXPLANATION_SYSTEM_PROMPT: &str =
     "GabayAI tutor. Return ONLY valid JSON matching the schema. Be ultra-concise, accurate, and direct with no filler.";
 
+pub const QUIZ_SUMMARY_SYSTEM_PROMPT: &str = concat!(
+    "GabayAI study coach. Return ONLY valid JSON matching the schema. ",
+    "Analyze the student's quiz results by grouping concepts and topics rather than repeating every question verbatim. ",
+    "Be encouraging, specific, concise, and actionable with no filler."
+);
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GeneratedFlashcard {
     pub front: String,
@@ -433,6 +439,247 @@ pub fn explanation_user_prompt(question: &QuizQuestion, answer: &SubmittedQuizAn
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuizPerformanceItem {
+    pub question: String,
+    pub question_type: QuizQuestionType,
+    pub is_correct: bool,
+    pub user_answer: String,
+    pub correct_answer: String,
+    pub rationale: String,
+}
+
+impl QuizPerformanceItem {
+    pub fn from_question_and_answer(question: &QuizQuestion, answer: &SubmittedQuizAnswer) -> Self {
+        let is_correct = answer.is_correct_for(question);
+
+        let (user_answer, correct_answer) = match (question.question_type, answer) {
+            (QuizQuestionType::Matching, SubmittedQuizAnswer::Matching(selected_matches)) => {
+                let pairs = &question.matching_pairs.0;
+                let correct = pairs
+                    .iter()
+                    .map(|pair| format!("{} -> {}", pair.left, pair.right))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+
+                let user = if is_correct {
+                    "All pairs matched correctly".to_owned()
+                } else {
+                    let mismatches = pairs
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, pair)| {
+                            let chosen_idx = selected_matches.get(i).copied();
+                            if chosen_idx == Some(i) {
+                                return None;
+                            }
+                            let chosen_text = chosen_idx
+                                .and_then(|idx| pairs.get(idx))
+                                .map(|p| p.right.as_str())
+                                .unwrap_or("Unmatched");
+                            Some(format!("{} -> {} (expected: {})", pair.left, chosen_text, pair.right))
+                        })
+                        .collect::<Vec<_>>();
+                    if mismatches.is_empty() {
+                        "Submitted".to_owned()
+                    } else {
+                        mismatches.join("; ")
+                    }
+                };
+
+                (user, correct)
+            }
+            (QuizQuestionType::MultipleSelect, SubmittedQuizAnswer::Multiple(selected_indices)) => {
+                let options = &question.options.0;
+                let mut sorted_selected = selected_indices.clone();
+                sorted_selected.sort_unstable();
+                sorted_selected.dedup();
+                let correct_indices = question.resolved_correct_indices();
+
+                (
+                    join_option_labels(options, &sorted_selected),
+                    join_option_labels(options, &correct_indices),
+                )
+            }
+            (_, SubmittedQuizAnswer::Single(selected_index)) => {
+                let options = &question.options.0;
+                let correct_indices = question.resolved_correct_indices();
+                let user = options
+                    .get(*selected_index)
+                    .map(String::as_str)
+                    .unwrap_or("Unknown option")
+                    .to_owned();
+                let correct = join_option_labels(options, &correct_indices);
+
+                (user, correct)
+            }
+            _ => {
+                let options = &question.options.0;
+                let correct = if question.question_type == QuizQuestionType::Matching {
+                    question
+                        .matching_pairs
+                        .0
+                        .iter()
+                        .map(|pair| format!("{} -> {}", pair.left, pair.right))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                } else {
+                    join_option_labels(options, &question.resolved_correct_indices())
+                };
+                ("Unanswered".to_owned(), correct)
+            }
+        };
+
+        Self {
+            question: question.question.trim().to_owned(),
+            question_type: question.question_type,
+            is_correct,
+            user_answer,
+            correct_answer,
+            rationale: question.rationale.trim().to_owned(),
+        }
+    }
+}
+
+pub fn quiz_summary_max_output_tokens(has_correct: bool, has_wrong: bool) -> u32 {
+    if has_correct && has_wrong { 550 } else { 420 }
+}
+
+pub fn quiz_summary_schema(has_correct: bool, has_wrong: bool) -> Value {
+    let mut required = Vec::new();
+    let mut properties = serde_json::Map::new();
+
+    if has_correct {
+        required.push("strengths");
+        properties.insert(
+            "strengths".to_owned(),
+            json!({
+                "type": "array",
+                "maxItems": 5,
+                "items": { "type": "string" }
+            }),
+        );
+    }
+
+    if has_wrong {
+        required.push("weaknesses");
+        properties.insert(
+            "weaknesses".to_owned(),
+            json!({
+                "type": "array",
+                "maxItems": 5,
+                "items": { "type": "string" }
+            }),
+        );
+    }
+
+    required.push("focus_areas");
+    properties.insert(
+        "focus_areas".to_owned(),
+        json!({
+            "type": "array",
+            "maxItems": 5,
+            "items": { "type": "string" }
+        }),
+    );
+
+    json!({
+        "type": "object",
+        "required": required,
+        "additionalProperties": false,
+        "properties": properties
+    })
+}
+
+pub fn quiz_summary_user_prompt(deck_title: &str, items: &[QuizPerformanceItem]) -> String {
+    const MAX_LISTED_PER_GROUP: usize = 25;
+
+    let total = items.len();
+    let correct_items: Vec<&QuizPerformanceItem> = items.iter().filter(|item| item.is_correct).collect();
+    let wrong_items: Vec<&QuizPerformanceItem> = items.iter().filter(|item| !item.is_correct).collect();
+    let correct_count = correct_items.len();
+    let score_percent = ((correct_count as f64 / total.max(1) as f64) * 100.0).round() as i32;
+
+    let mut out = format!(
+        "Deck: {}\nScore: {correct_count}/{total} ({score_percent}%)\n",
+        truncate_chars(deck_title.trim(), 120)
+    );
+
+    if !wrong_items.is_empty() {
+        out.push_str("\nMissed Questions:\n");
+        for item in wrong_items.iter().take(MAX_LISTED_PER_GROUP) {
+            let _ = write!(
+                out,
+                "- [{}] {} | Student: {} | Correct: {}",
+                item.question_type.label(),
+                truncate_chars(&item.question, 160),
+                truncate_chars(&item.user_answer, 120),
+                truncate_chars(&item.correct_answer, 120),
+            );
+            if !item.rationale.is_empty() {
+                let _ = write!(out, " | Note: {}", truncate_chars(&item.rationale, 120));
+            }
+            out.push('\n');
+        }
+        if wrong_items.len() > MAX_LISTED_PER_GROUP {
+            let _ = writeln!(
+                out,
+                "(+{} more missed questions)",
+                wrong_items.len() - MAX_LISTED_PER_GROUP
+            );
+        }
+    }
+
+    if !correct_items.is_empty() {
+        out.push_str("\nAnswered Correctly:\n");
+        for item in correct_items.iter().take(MAX_LISTED_PER_GROUP) {
+            let _ = writeln!(
+                out,
+                "- [{}] {} -> {}",
+                item.question_type.label(),
+                truncate_chars(&item.question, 120),
+                truncate_chars(&item.correct_answer, 100),
+            );
+        }
+        if correct_items.len() > MAX_LISTED_PER_GROUP {
+            let _ = writeln!(
+                out,
+                "(+{} more correct questions)",
+                correct_items.len() - MAX_LISTED_PER_GROUP
+            );
+        }
+    }
+
+    let has_correct = !correct_items.is_empty();
+    let has_wrong = !wrong_items.is_empty();
+
+    match (has_correct, has_wrong) {
+        (true, true) => out.push_str(
+            "\nReturn JSON with 2-4 concise bullets in `strengths` (concepts mastered), 2-4 concise bullets in `weaknesses` (specific knowledge gaps or misconceptions), and 2-3 actionable study priorities in `focus_areas`.",
+        ),
+        (true, false) => out.push_str(
+            "\nPerfect score! Return JSON with 2-4 concise bullets in `strengths` (concepts mastered) and 1-2 retention or next-step tips in `focus_areas`.",
+        ),
+        (false, true) => out.push_str(
+            "\nReturn JSON with 2-4 concise bullets in `weaknesses` (core knowledge gaps or misconceptions) and 2-3 foundational study priorities in `focus_areas`.",
+        ),
+        (false, false) => out.push_str("\nReturn JSON with `focus_areas`."),
+    }
+
+    out
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormatterMode {
     Detecting,
@@ -459,14 +706,108 @@ enum StringDecodePhase {
     Unicode { digits: [u8; 4], len: usize },
 }
 
+struct JsonStringDecoder {
+    phase: StringDecodePhase,
+    high_surrogate: Option<u16>,
+}
+
+impl JsonStringDecoder {
+    fn new() -> Self {
+        Self {
+            phase: StringDecodePhase::Normal,
+            high_surrogate: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = StringDecodePhase::Normal;
+        self.high_surrogate = None;
+    }
+
+    fn clear_surrogate(&mut self) {
+        self.high_surrogate = None;
+    }
+
+    fn decode(&mut self, ch: char) -> StringCharAction {
+        match self.phase {
+            StringDecodePhase::Normal => match ch {
+                '"' => {
+                    if let Some(high) = self.high_surrogate.take() {
+                        let _ = high;
+                    }
+                    StringCharAction::EndString
+                }
+                '\\' => {
+                    self.phase = StringDecodePhase::Escape;
+                    StringCharAction::NeedMore
+                }
+                other => {
+                    self.high_surrogate = None;
+                    StringCharAction::Emit(other)
+                }
+            },
+            StringDecodePhase::Escape => {
+                self.phase = StringDecodePhase::Normal;
+                match ch {
+                    '"' => StringCharAction::Emit('"'),
+                    '\\' => StringCharAction::Emit('\\'),
+                    '/' => StringCharAction::Emit('/'),
+                    'b' => StringCharAction::Emit('\u{0008}'),
+                    'f' => StringCharAction::Emit('\u{000C}'),
+                    'n' => StringCharAction::Emit('\n'),
+                    'r' => StringCharAction::Emit('\r'),
+                    't' => StringCharAction::Emit('\t'),
+                    'u' => {
+                        self.phase = StringDecodePhase::Unicode { digits: [0; 4], len: 0 };
+                        StringCharAction::NeedMore
+                    }
+                    other => StringCharAction::Emit(other),
+                }
+            }
+            StringDecodePhase::Unicode { mut digits, mut len } => {
+                if !ch.is_ascii_hexdigit() {
+                    self.phase = StringDecodePhase::Normal;
+                    self.high_surrogate = None;
+                    return StringCharAction::Emit(ch);
+                }
+
+                digits[len] = ch as u8;
+                len += 1;
+                if len < 4 {
+                    self.phase = StringDecodePhase::Unicode { digits, len };
+                    return StringCharAction::NeedMore;
+                }
+
+                self.phase = StringDecodePhase::Normal;
+                let hex_str = std::str::from_utf8(&digits).unwrap_or("FFFD");
+                let code = u16::from_str_radix(hex_str, 16).unwrap_or(0xFFFD);
+
+                if (0xD800..=0xDBFF).contains(&code) {
+                    self.high_surrogate = Some(code);
+                    return StringCharAction::NeedMore;
+                }
+
+                if (0xDC00..=0xDFFF).contains(&code)
+                    && let Some(high) = self.high_surrogate.take()
+                {
+                    let combined = 0x10000 + (((u32::from(high) - 0xD800) << 10) | (u32::from(code) - 0xDC00));
+                    return StringCharAction::Emit(char::from_u32(combined).unwrap_or('\u{FFFD}'));
+                }
+
+                self.high_surrogate = None;
+                StringCharAction::Emit(char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}'))
+            }
+        }
+    }
+}
+
 pub struct ExplanationStreamFormatter {
     question_type: QuizQuestionType,
     is_correct: bool,
     mode: FormatterMode,
     leading_ws: String,
     json_state: JsonParseState,
-    string_phase: StringDecodePhase,
-    high_surrogate: Option<u16>,
+    decoder: JsonStringDecoder,
     current_key: String,
     active_label: Option<&'static str>,
     wrote_current_header: bool,
@@ -481,8 +822,7 @@ impl ExplanationStreamFormatter {
             mode: FormatterMode::Detecting,
             leading_ws: String::new(),
             json_state: JsonParseState::ExpectKeyOrEnd,
-            string_phase: StringDecodePhase::Normal,
-            high_surrogate: None,
+            decoder: JsonStringDecoder::new(),
             current_key: String::new(),
             active_label: None,
             wrote_current_header: false,
@@ -532,7 +872,7 @@ impl ExplanationStreamFormatter {
                 out
             }
             FormatterMode::Passthrough | FormatterMode::Json => {
-                self.high_surrogate = None;
+                self.decoder.clear_surrogate();
                 String::new()
             }
         }
@@ -543,14 +883,13 @@ impl ExplanationStreamFormatter {
             JsonParseState::ExpectKeyOrEnd => {
                 if ch == '"' {
                     self.current_key.clear();
-                    self.string_phase = StringDecodePhase::Normal;
-                    self.high_surrogate = None;
+                    self.decoder.reset();
                     self.json_state = JsonParseState::InKey;
                 } else if ch == '}' {
                     self.json_state = JsonParseState::Done;
                 }
             }
-            JsonParseState::InKey => match self.decode_string_char(ch) {
+            JsonParseState::InKey => match self.decoder.decode(ch) {
                 StringCharAction::Emit(c) => self.current_key.push(c),
                 StringCharAction::EndString => {
                     self.json_state = JsonParseState::ExpectColon;
@@ -571,22 +910,21 @@ impl ExplanationStreamFormatter {
                 if ch == '"' {
                     self.active_label = explanation_field_label(self.question_type, self.is_correct, &self.current_key);
                     self.wrote_current_header = false;
-                    self.string_phase = StringDecodePhase::Normal;
-                    self.high_surrogate = None;
+                    self.decoder.reset();
                     self.json_state = JsonParseState::InValue;
                 } else if ch == '{' || ch == '[' {
                     self.json_state = JsonParseState::SkippingNested {
                         depth: 1,
                         in_string: false,
                     };
-                    self.string_phase = StringDecodePhase::Normal;
+                    self.decoder.reset();
                 } else if ch == '}' {
                     self.json_state = JsonParseState::Done;
                 } else {
                     self.json_state = JsonParseState::SkippingLiteral;
                 }
             }
-            JsonParseState::InValue => match self.decode_string_char(ch) {
+            JsonParseState::InValue => match self.decoder.decode(ch) {
                 StringCharAction::Emit(c) => {
                     if let Some(label) = self.active_label {
                         if !self.wrote_current_header {
@@ -621,7 +959,7 @@ impl ExplanationStreamFormatter {
                 mut in_string,
             } => {
                 if in_string {
-                    if matches!(self.decode_string_char(ch), StringCharAction::EndString) {
+                    if matches!(self.decoder.decode(ch), StringCharAction::EndString) {
                         in_string = false;
                     }
                     self.json_state = JsonParseState::SkippingNested { depth, in_string };
@@ -629,8 +967,7 @@ impl ExplanationStreamFormatter {
                     match ch {
                         '"' => {
                             in_string = true;
-                            self.string_phase = StringDecodePhase::Normal;
-                            self.high_surrogate = None;
+                            self.decoder.reset();
                         }
                         '{' | '[' => depth += 1,
                         '}' | ']' => {
@@ -648,77 +985,355 @@ impl ExplanationStreamFormatter {
             JsonParseState::Done => {}
         }
     }
+}
 
-    fn decode_string_char(&mut self, ch: char) -> StringCharAction {
-        match self.string_phase {
-            StringDecodePhase::Normal => match ch {
-                '"' => {
-                    if let Some(high) = self.high_surrogate.take() {
-                        let _ = high;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SummaryJsonState {
+    ExpectKeyOrEnd,
+    InKey,
+    ExpectColon,
+    ExpectValue,
+    InArrayExpectItemOrEnd,
+    InArrayItem,
+    InSingleString,
+    SkippingString {
+        return_to_array: bool,
+    },
+    SkippingLiteral {
+        return_to_array: bool,
+    },
+    SkippingNested {
+        depth: usize,
+        in_string: bool,
+        return_to_array: bool,
+    },
+    Done,
+}
+
+pub struct QuizSummaryStreamFormatter {
+    has_wrong: bool,
+    mode: FormatterMode,
+    leading_ws: String,
+    json_state: SummaryJsonState,
+    decoder: JsonStringDecoder,
+    current_key: String,
+    active_section: Option<&'static str>,
+    wrote_section_heading: bool,
+    emitted_any_section: bool,
+    emitted_any_item_in_section: bool,
+    item_started: bool,
+    pending_bullet_ws: String,
+}
+
+impl QuizSummaryStreamFormatter {
+    pub fn new(has_wrong: bool) -> Self {
+        Self {
+            has_wrong,
+            mode: FormatterMode::Detecting,
+            leading_ws: String::new(),
+            json_state: SummaryJsonState::ExpectKeyOrEnd,
+            decoder: JsonStringDecoder::new(),
+            current_key: String::new(),
+            active_section: None,
+            wrote_section_heading: false,
+            emitted_any_section: false,
+            emitted_any_item_in_section: false,
+            item_started: false,
+            pending_bullet_ws: String::new(),
+        }
+    }
+
+    pub fn push(&mut self, chunk: &str) -> String {
+        let mut out = String::new();
+
+        for ch in chunk.chars() {
+            match self.mode {
+                FormatterMode::Detecting => {
+                    if ch.is_whitespace() {
+                        self.leading_ws.push(ch);
+                    } else if ch == '{' {
+                        self.leading_ws.clear();
+                        self.mode = FormatterMode::Json;
+                        self.json_state = SummaryJsonState::ExpectKeyOrEnd;
+                    } else {
+                        self.mode = FormatterMode::Passthrough;
+                        out.push_str(&self.leading_ws);
+                        self.leading_ws.clear();
+                        out.push(ch);
                     }
-                    StringCharAction::EndString
                 }
-                '\\' => {
-                    self.string_phase = StringDecodePhase::Escape;
-                    StringCharAction::NeedMore
+                FormatterMode::Passthrough => {
+                    out.push(ch);
                 }
-                other => {
-                    self.high_surrogate = None;
-                    StringCharAction::Emit(other)
+                FormatterMode::Json => {
+                    self.step_json(ch, &mut out);
                 }
-            },
-            StringDecodePhase::Escape => {
-                self.string_phase = StringDecodePhase::Normal;
-                match ch {
-                    '"' => StringCharAction::Emit('"'),
-                    '\\' => StringCharAction::Emit('\\'),
-                    '/' => StringCharAction::Emit('/'),
-                    'b' => StringCharAction::Emit('\u{0008}'),
-                    'f' => StringCharAction::Emit('\u{000C}'),
-                    'n' => StringCharAction::Emit('\n'),
-                    'r' => StringCharAction::Emit('\r'),
-                    't' => StringCharAction::Emit('\t'),
-                    'u' => {
-                        self.string_phase = StringDecodePhase::Unicode { digits: [0; 4], len: 0 };
-                        StringCharAction::NeedMore
-                    }
-                    other => StringCharAction::Emit(other),
-                }
-            }
-            StringDecodePhase::Unicode { mut digits, mut len } => {
-                if !ch.is_ascii_hexdigit() {
-                    self.string_phase = StringDecodePhase::Normal;
-                    self.high_surrogate = None;
-                    return StringCharAction::Emit(ch);
-                }
-
-                digits[len] = ch as u8;
-                len += 1;
-                if len < 4 {
-                    self.string_phase = StringDecodePhase::Unicode { digits, len };
-                    return StringCharAction::NeedMore;
-                }
-
-                self.string_phase = StringDecodePhase::Normal;
-                let hex_str = std::str::from_utf8(&digits).unwrap_or("FFFD");
-                let code = u16::from_str_radix(hex_str, 16).unwrap_or(0xFFFD);
-
-                if (0xD800..=0xDBFF).contains(&code) {
-                    self.high_surrogate = Some(code);
-                    return StringCharAction::NeedMore;
-                }
-
-                if (0xDC00..=0xDFFF).contains(&code)
-                    && let Some(high) = self.high_surrogate.take()
-                {
-                    let combined = 0x10000 + (((u32::from(high) - 0xD800) << 10) | (u32::from(code) - 0xDC00));
-                    return StringCharAction::Emit(char::from_u32(combined).unwrap_or('\u{FFFD}'));
-                }
-
-                self.high_surrogate = None;
-                StringCharAction::Emit(char::from_u32(u32::from(code)).unwrap_or('\u{FFFD}'))
             }
         }
+
+        out
+    }
+
+    pub fn finish(&mut self) -> String {
+        match self.mode {
+            FormatterMode::Detecting => {
+                let mut out = String::new();
+                if !self.leading_ws.is_empty() {
+                    out.push_str(&self.leading_ws);
+                    self.leading_ws.clear();
+                }
+                out
+            }
+            FormatterMode::Passthrough | FormatterMode::Json => {
+                self.decoder.clear_surrogate();
+                self.pending_bullet_ws.clear();
+                String::new()
+            }
+        }
+    }
+
+    fn step_json(&mut self, ch: char, out: &mut String) {
+        match self.json_state {
+            SummaryJsonState::ExpectKeyOrEnd => {
+                if ch == '"' {
+                    self.current_key.clear();
+                    self.decoder.reset();
+                    self.json_state = SummaryJsonState::InKey;
+                } else if ch == '}' {
+                    self.json_state = SummaryJsonState::Done;
+                }
+            }
+            SummaryJsonState::InKey => match self.decoder.decode(ch) {
+                StringCharAction::Emit(c) => self.current_key.push(c),
+                StringCharAction::EndString => {
+                    self.json_state = SummaryJsonState::ExpectColon;
+                }
+                StringCharAction::NeedMore => {}
+            },
+            SummaryJsonState::ExpectColon => {
+                if ch == ':' {
+                    self.json_state = SummaryJsonState::ExpectValue;
+                } else if ch == '}' {
+                    self.json_state = SummaryJsonState::Done;
+                }
+            }
+            SummaryJsonState::ExpectValue => {
+                if ch.is_whitespace() {
+                    return;
+                }
+
+                let section = summary_section_heading(&self.current_key, self.has_wrong);
+                if section.is_some() {
+                    self.active_section = section;
+                    self.wrote_section_heading = false;
+                    self.emitted_any_item_in_section = false;
+                    self.item_started = false;
+                    self.pending_bullet_ws.clear();
+                    self.decoder.reset();
+
+                    if ch == '[' {
+                        self.json_state = SummaryJsonState::InArrayExpectItemOrEnd;
+                    } else if ch == '"' {
+                        self.json_state = SummaryJsonState::InSingleString;
+                    } else if ch == '{' {
+                        self.active_section = None;
+                        self.json_state = SummaryJsonState::SkippingNested {
+                            depth: 1,
+                            in_string: false,
+                            return_to_array: false,
+                        };
+                    } else if ch == '}' {
+                        self.active_section = None;
+                        self.json_state = SummaryJsonState::Done;
+                    } else {
+                        self.active_section = None;
+                        self.json_state = SummaryJsonState::SkippingLiteral { return_to_array: false };
+                    }
+                } else if ch == '"' {
+                    self.decoder.reset();
+                    self.json_state = SummaryJsonState::SkippingString { return_to_array: false };
+                } else if ch == '{' || ch == '[' {
+                    self.decoder.reset();
+                    self.json_state = SummaryJsonState::SkippingNested {
+                        depth: 1,
+                        in_string: false,
+                        return_to_array: false,
+                    };
+                } else if ch == '}' {
+                    self.json_state = SummaryJsonState::Done;
+                } else {
+                    self.json_state = SummaryJsonState::SkippingLiteral { return_to_array: false };
+                }
+            }
+            SummaryJsonState::InArrayExpectItemOrEnd => {
+                if ch.is_whitespace() || ch == ',' {
+                    return;
+                }
+                if ch == '"' {
+                    self.item_started = false;
+                    self.pending_bullet_ws.clear();
+                    self.decoder.reset();
+                    self.json_state = SummaryJsonState::InArrayItem;
+                } else if ch == ']' {
+                    self.active_section = None;
+                    self.json_state = SummaryJsonState::ExpectKeyOrEnd;
+                } else if ch == '{' || ch == '[' {
+                    self.decoder.reset();
+                    self.json_state = SummaryJsonState::SkippingNested {
+                        depth: 1,
+                        in_string: false,
+                        return_to_array: true,
+                    };
+                } else {
+                    self.json_state = SummaryJsonState::SkippingLiteral { return_to_array: true };
+                }
+            }
+            SummaryJsonState::InArrayItem => match self.decoder.decode(ch) {
+                StringCharAction::Emit(c) => self.push_bullet_char(c, out),
+                StringCharAction::EndString => {
+                    self.item_started = false;
+                    self.pending_bullet_ws.clear();
+                    self.json_state = SummaryJsonState::InArrayExpectItemOrEnd;
+                }
+                StringCharAction::NeedMore => {}
+            },
+            SummaryJsonState::InSingleString => match self.decoder.decode(ch) {
+                StringCharAction::Emit(c) => self.push_bullet_char(c, out),
+                StringCharAction::EndString => {
+                    self.item_started = false;
+                    self.pending_bullet_ws.clear();
+                    self.active_section = None;
+                    self.json_state = SummaryJsonState::ExpectKeyOrEnd;
+                }
+                StringCharAction::NeedMore => {}
+            },
+            SummaryJsonState::SkippingString { return_to_array } => match self.decoder.decode(ch) {
+                StringCharAction::EndString => {
+                    self.json_state = if return_to_array {
+                        SummaryJsonState::InArrayExpectItemOrEnd
+                    } else {
+                        SummaryJsonState::ExpectKeyOrEnd
+                    };
+                }
+                StringCharAction::Emit(_) | StringCharAction::NeedMore => {}
+            },
+            SummaryJsonState::SkippingLiteral { return_to_array } => {
+                if return_to_array {
+                    if ch == ',' {
+                        self.json_state = SummaryJsonState::InArrayExpectItemOrEnd;
+                    } else if ch == ']' {
+                        self.active_section = None;
+                        self.json_state = SummaryJsonState::ExpectKeyOrEnd;
+                    }
+                } else if ch == ',' {
+                    self.json_state = SummaryJsonState::ExpectKeyOrEnd;
+                } else if ch == '}' {
+                    self.json_state = SummaryJsonState::Done;
+                }
+            }
+            SummaryJsonState::SkippingNested {
+                mut depth,
+                mut in_string,
+                return_to_array,
+            } => {
+                if in_string {
+                    if matches!(self.decoder.decode(ch), StringCharAction::EndString) {
+                        in_string = false;
+                    }
+                    self.json_state = SummaryJsonState::SkippingNested {
+                        depth,
+                        in_string,
+                        return_to_array,
+                    };
+                } else {
+                    match ch {
+                        '"' => {
+                            in_string = true;
+                            self.decoder.reset();
+                        }
+                        '{' | '[' => depth += 1,
+                        '}' | ']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                self.json_state = if return_to_array {
+                                    SummaryJsonState::InArrayExpectItemOrEnd
+                                } else {
+                                    SummaryJsonState::ExpectKeyOrEnd
+                                };
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.json_state = SummaryJsonState::SkippingNested {
+                        depth,
+                        in_string,
+                        return_to_array,
+                    };
+                }
+            }
+            SummaryJsonState::Done => {}
+        }
+    }
+
+    fn push_bullet_char(&mut self, ch: char, out: &mut String) {
+        let Some(heading) = self.active_section else {
+            return;
+        };
+
+        if ch == '\r' {
+            return;
+        }
+        let normalized = if ch == '\n' { ' ' } else { ch };
+
+        if !self.item_started {
+            if normalized.is_whitespace() {
+                return;
+            }
+            if !self.wrote_section_heading {
+                if self.emitted_any_section {
+                    out.push_str("\n\n");
+                }
+                out.push_str("### ");
+                out.push_str(heading);
+                out.push('\n');
+                self.wrote_section_heading = true;
+                self.emitted_any_section = true;
+            }
+            if self.emitted_any_item_in_section {
+                out.push('\n');
+            }
+            out.push_str("- ");
+            self.emitted_any_item_in_section = true;
+            self.item_started = true;
+            out.push(normalized);
+            return;
+        }
+
+        if normalized.is_whitespace() {
+            if self.pending_bullet_ws.is_empty() {
+                self.pending_bullet_ws.push(' ');
+            }
+        } else {
+            if !self.pending_bullet_ws.is_empty() {
+                out.push_str(&self.pending_bullet_ws);
+                self.pending_bullet_ws.clear();
+            }
+            out.push(normalized);
+        }
+    }
+}
+
+fn summary_section_heading(key: &str, has_wrong: bool) -> Option<&'static str> {
+    match key {
+        "strengths" => Some("What You Did Well"),
+        "weaknesses" => Some("Areas to Improve"),
+        "focus_areas" => Some(if has_wrong {
+            "What to Focus On Next"
+        } else {
+            "Next Steps to Keep It Fresh"
+        }),
+        _ => None,
     }
 }
 
