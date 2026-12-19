@@ -92,6 +92,13 @@ function playAnswerCue(isCorrect: boolean): void {
     playQuizSoundCue(isCorrect ? 'correct' : 'incorrect', soundVolume.value);
 }
 
+function playBattleCue(cue: QuizSoundCue): void {
+    if (!soundEnabled.value) {
+        return;
+    }
+    playQuizSoundCue(cue, soundVolume.value);
+}
+
 function previewCue(cue: QuizSoundCue): void {
     playQuizSoundCue(cue, soundVolume.value);
 }
@@ -124,6 +131,7 @@ export function useQuizSounds() {
         toggleSoundEnabled,
         setSoundVolume,
         playAnswerCue,
+        playBattleCue,
         previewCue,
     };
 }

@@ -1,4 +1,13 @@
-export type QuizSoundCue = 'correct' | 'incorrect';
+export type QuizSoundCue =
+    | 'correct'
+    | 'incorrect'
+    | 'battle_hit'
+    | 'battle_crit'
+    | 'battle_damage'
+    | 'battle_heal'
+    | 'monster_defeated'
+    | 'battle_victory'
+    | 'battle_defeat';
 export type QuizSoundVolume = 'soft' | 'balanced' | 'clear';
 
 export interface QuizSoundVolumeOption {
@@ -101,6 +110,29 @@ function scheduleTone(
     osc.stop(startTime + duration + 0.02);
 }
 
+function resolveFilterCutoff(cue: QuizSoundCue): number {
+    switch (cue) {
+        case 'correct':
+            return 2400;
+        case 'incorrect':
+            return 1500;
+        case 'battle_hit':
+            return 2100;
+        case 'battle_crit':
+            return 3000;
+        case 'battle_damage':
+            return 1100;
+        case 'battle_heal':
+            return 2800;
+        case 'monster_defeated':
+            return 2600;
+        case 'battle_victory':
+            return 3000;
+        case 'battle_defeat':
+            return 1200;
+    }
+}
+
 function scheduleCue(ctx: AudioContext, cue: QuizSoundCue, volume: QuizSoundVolume): void {
     fadeOutActiveCue(ctx);
 
@@ -110,7 +142,7 @@ function scheduleCue(ctx: AudioContext, cue: QuizSoundCue, volume: QuizSoundVolu
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.Q.setValueAtTime(0.7, ctx.currentTime);
-    filter.frequency.setValueAtTime(cue === 'correct' ? 2400 : 1500, ctx.currentTime);
+    filter.frequency.setValueAtTime(resolveFilterCutoff(cue), ctx.currentTime);
 
     filter.connect(masterGain);
     masterGain.connect(ctx.destination);
@@ -125,7 +157,7 @@ function scheduleCue(ctx: AudioContext, cue: QuizSoundCue, volume: QuizSoundVolu
 
         scheduleTone(ctx, filter, 'sine', t + 0.072, 0.24, 783.99, 0.64);
         scheduleTone(ctx, filter, 'sine', t + 0.072, 0.24, 659.25, 0.16);
-    } else {
+    } else if (cue === 'incorrect') {
         // Warm, unmistakably audible descending soft-marimba double-note (G4 -> Eb4)
         scheduleTone(ctx, filter, 'sine', t, 0.14, 392.0, 0.54);
         scheduleTone(ctx, filter, 'triangle', t, 0.14, 392.0, 0.42);
@@ -134,6 +166,52 @@ function scheduleCue(ctx: AudioContext, cue: QuizSoundCue, volume: QuizSoundVolu
         scheduleTone(ctx, filter, 'sine', t + 0.095, 0.22, 311.13, 0.56, 302);
         scheduleTone(ctx, filter, 'triangle', t + 0.095, 0.22, 311.13, 0.44, 302);
         scheduleTone(ctx, filter, 'sine', t + 0.095, 0.22, 622.25, 0.16, 604);
+    } else if (cue === 'battle_hit') {
+        // Crisp impact thump followed by a bright sword-tap ping
+        scheduleTone(ctx, filter, 'triangle', t, 0.09, 210, 0.62, 92);
+        scheduleTone(ctx, filter, 'sine', t, 0.075, 440, 0.28, 220);
+        scheduleTone(ctx, filter, 'sine', t + 0.035, 0.14, 659.25, 0.42, 783.99);
+    } else if (cue === 'battle_crit') {
+        // Energetic double-strike with shimmering high overtone
+        scheduleTone(ctx, filter, 'triangle', t, 0.11, 260, 0.65, 110);
+        scheduleTone(ctx, filter, 'sine', t, 0.14, 523.25, 0.48, 659.25);
+        scheduleTone(ctx, filter, 'sine', t + 0.055, 0.22, 783.99, 0.58);
+        scheduleTone(ctx, filter, 'triangle', t + 0.055, 0.22, 1046.5, 0.34);
+        scheduleTone(ctx, filter, 'sine', t + 0.11, 0.24, 1318.51, 0.28);
+    } else if (cue === 'battle_damage') {
+        // Heavy muted impact thud with brief downward crunch
+        scheduleTone(ctx, filter, 'triangle', t, 0.14, 175, 0.68, 72);
+        scheduleTone(ctx, filter, 'sawtooth', t, 0.11, 146.83, 0.24, 98);
+        scheduleTone(ctx, filter, 'sine', t + 0.06, 0.18, 220, 0.42, 130.81);
+    } else if (cue === 'battle_heal') {
+        // Gentle sparkling heart-restore arpeggio (F5 -> A5 -> C6)
+        scheduleTone(ctx, filter, 'sine', t, 0.14, 698.46, 0.44);
+        scheduleTone(ctx, filter, 'sine', t + 0.07, 0.16, 880.0, 0.48);
+        scheduleTone(ctx, filter, 'sine', t + 0.14, 0.28, 1046.5, 0.52);
+        scheduleTone(ctx, filter, 'triangle', t + 0.14, 0.26, 1046.5, 0.12);
+    } else if (cue === 'monster_defeated') {
+        // Punchy defeat pop followed by celebratory rising chime
+        scheduleTone(ctx, filter, 'triangle', t, 0.16, 220, 0.62, 68);
+        scheduleTone(ctx, filter, 'sine', t + 0.06, 0.14, 523.25, 0.46);
+        scheduleTone(ctx, filter, 'sine', t + 0.13, 0.16, 659.25, 0.5);
+        scheduleTone(ctx, filter, 'sine', t + 0.2, 0.28, 783.99, 0.56);
+    } else if (cue === 'battle_victory') {
+        // Triumphant ascending fanfare (C5 -> E5 -> G5 -> C6)
+        scheduleTone(ctx, filter, 'triangle', t, 0.14, 523.25, 0.36);
+        scheduleTone(ctx, filter, 'sine', t, 0.14, 523.25, 0.46);
+        scheduleTone(ctx, filter, 'sine', t + 0.09, 0.14, 659.25, 0.48);
+        scheduleTone(ctx, filter, 'sine', t + 0.18, 0.16, 783.99, 0.52);
+        scheduleTone(ctx, filter, 'sine', t + 0.28, 0.42, 1046.5, 0.58);
+        scheduleTone(ctx, filter, 'triangle', t + 0.28, 0.4, 523.25, 0.24);
+        scheduleTone(ctx, filter, 'sine', t + 0.28, 0.4, 659.25, 0.2);
+    } else {
+        // battle_defeat: somber descending minor cadence (A4 -> F4 -> D4 -> A3)
+        scheduleTone(ctx, filter, 'sine', t, 0.18, 440.0, 0.46, 428);
+        scheduleTone(ctx, filter, 'triangle', t, 0.18, 440.0, 0.22, 428);
+        scheduleTone(ctx, filter, 'sine', t + 0.14, 0.18, 349.23, 0.46, 338);
+        scheduleTone(ctx, filter, 'sine', t + 0.28, 0.2, 293.66, 0.48, 282);
+        scheduleTone(ctx, filter, 'sine', t + 0.44, 0.36, 220.0, 0.52, 206);
+        scheduleTone(ctx, filter, 'triangle', t + 0.44, 0.34, 220.0, 0.2, 206);
     }
 }
 
