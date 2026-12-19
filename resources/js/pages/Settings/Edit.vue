@@ -17,6 +17,7 @@ import {
     Smartphone,
     Sparkles,
     Sun,
+    Swords,
     Trash2,
     User,
     Volume2,
@@ -39,15 +40,24 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { useQuizBattleSettings } from '@/composables/useQuizBattleSettings';
 import { useQuizSounds } from '@/composables/useQuizSounds';
 import { type ThemeMode, useTheme } from '@/composables/useTheme';
 import { clearOfflineReviews } from '@/lib/offlineReviewQueue';
 import { type PwaStatusInfo, clearOfflineStudyCaches, getPwaStatus } from '@/lib/pwa';
 import type { QuizSoundVolume } from '@/lib/quizAudio';
+import type { BattleStartingLives } from '@/lib/quizBattle';
 import type { AuthUser, SchedulerAlgorithm } from '@/types/gabay';
 
 const { theme, themeMode, colorTheme, colorThemes, setThemeMode, setColorTheme } = useTheme();
 const { soundEnabled, soundVolume, volumeOptions, setSoundEnabled, setSoundVolume, previewCue } = useQuizSounds();
+const { battleModeEnabled, battleStartingLives, livesOptions, setBattleModeEnabled, setBattleStartingLives } =
+    useQuizBattleSettings();
+
+const orderedLivesOptions = computed(() => [...livesOptions].sort((a, b) => a.value - b.value));
+const activeLivesDescription = computed(
+    () => livesOptions.find((option) => option.value === battleStartingLives.value)?.description ?? '',
+);
 
 function handleSoundToggle(next: boolean): void {
     setSoundEnabled(next);
@@ -58,6 +68,14 @@ function selectSoundVolume(volume: QuizSoundVolume): void {
     if (soundEnabled.value) {
         previewCue('correct');
     }
+}
+
+function handleBattleToggle(next: boolean): void {
+    setBattleModeEnabled(next);
+}
+
+function selectBattleStartingLives(lives: BattleStartingLives): void {
+    setBattleStartingLives(lives);
 }
 
 const themeModeOptions: Array<{
@@ -633,6 +651,88 @@ function submitDeleteAccount(): void {
                             Incorrect cue
                         </Button>
                     </div>
+                </div>
+            </CardContent>
+        </Card>
+
+        <!-- Quiz Battle Mode Section -->
+        <Card class="gap-5 py-6 shadow-xs">
+            <CardHeader class="px-4 pb-0 sm:px-6">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <CardTitle class="flex items-center gap-2 text-base">
+                            <Swords
+                                class="size-4"
+                                :class="battleModeEnabled ? 'text-primary' : 'text-muted-foreground'"
+                            />
+                            Quiz Battle Mode
+                        </CardTitle>
+                        <CardDescription class="mt-1 text-xs">
+                            Turn quizzes into a study monster battle on this device. Battle Mode is opt-in and can also
+                            be toggled anytime from the quiz topbar or setup dialog.
+                        </CardDescription>
+                    </div>
+                    <Badge variant="tint" class="shrink-0 text-[11px]">Auto-saved</Badge>
+                </div>
+            </CardHeader>
+
+            <CardContent class="flex flex-col gap-5 px-4 sm:px-6">
+                <div
+                    class="flex items-center justify-between gap-4 rounded-xl border border-border bg-secondary/35 px-3.5 py-3"
+                >
+                    <div class="min-w-0">
+                        <Label for="quiz_battle_enabled" class="cursor-pointer">Enable Monster Battle Mode</Label>
+                        <p class="mt-0.5 text-xs text-muted-foreground">
+                            Deal damage with right answers, build streak crits, and protect your hearts against study
+                            monsters.
+                        </p>
+                    </div>
+                    <Switch
+                        id="quiz_battle_enabled"
+                        :model-value="battleModeEnabled"
+                        aria-label="Enable quiz battle mode"
+                        @update:model-value="handleBattleToggle"
+                    />
+                </div>
+
+                <div class="flex flex-col gap-2" :class="!battleModeEnabled ? 'opacity-50' : ''">
+                    <Label>Default starting lives</Label>
+                    <div
+                        class="grid grid-cols-3 gap-2 rounded-xl border border-border bg-secondary/50 p-1"
+                        role="group"
+                        aria-label="Default starting lives"
+                    >
+                        <button
+                            v-for="option in orderedLivesOptions"
+                            :key="option.value"
+                            type="button"
+                            :disabled="!battleModeEnabled"
+                            class="flex flex-col items-center justify-center rounded-lg px-2 py-2.5 text-center transition-all duration-150 disabled:pointer-events-none sm:px-3"
+                            :class="
+                                battleStartingLives === option.value
+                                    ? 'bg-primary text-primary-foreground shadow-xs'
+                                    : 'text-muted-foreground hover:bg-card/70 hover:text-foreground'
+                            "
+                            :aria-pressed="battleStartingLives === option.value"
+                            @click="selectBattleStartingLives(option.value)"
+                        >
+                            <span class="text-xs font-medium leading-tight sm:hidden">{{ option.shortLabel }}</span>
+                            <span class="hidden text-xs font-medium leading-tight sm:inline">{{ option.label }}</span>
+                            <span
+                                class="mt-0.5 hidden text-[11px] leading-snug sm:inline"
+                                :class="
+                                    battleStartingLives === option.value
+                                        ? 'text-primary-foreground/85'
+                                        : 'text-muted-foreground'
+                                "
+                            >
+                                {{ option.description }}
+                            </span>
+                        </button>
+                    </div>
+                    <p v-if="activeLivesDescription" class="text-[11px] text-muted-foreground sm:hidden">
+                        {{ activeLivesDescription }}
+                    </p>
                 </div>
             </CardContent>
         </Card>

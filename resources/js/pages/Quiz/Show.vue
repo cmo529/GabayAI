@@ -1,29 +1,35 @@
 <script setup lang="ts">
-import { Head, Link } from '@inertiajs/vue3';
+import { Head, Link, usePage } from '@inertiajs/vue3';
 import { useStream } from '@laravel/stream-vue';
 import {
     ArrowLeft,
     ArrowRight,
     CheckCircle2,
+    Heart,
     History,
     Moon,
     RefreshCw,
     RotateCcw,
     Send,
+    Skull,
     SlidersHorizontal,
     Sparkles,
     Star,
     Sun,
+    Swords,
     Timer,
+    Trophy,
     Volume2,
     VolumeX,
     X,
     XCircle,
+    Zap,
 } from '@/components/icons';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import BrandMark from '@/components/BrandMark.vue';
 import MarkdownContent from '@/components/MarkdownContent.vue';
+import BattleArena from '@/components/quiz/BattleArena.vue';
 import MatchingQuestion from '@/components/quiz/MatchingQuestion.vue';
 import MultipleSelectQuestion from '@/components/quiz/MultipleSelectQuestion.vue';
 import ShortAnswerQuestion from '@/components/quiz/ShortAnswerQuestion.vue';
@@ -58,6 +64,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Switch } from '@/components/ui/switch';
+import { useQuizBattleSettings } from '@/composables/useQuizBattleSettings';
 import { useSwipeNavigation } from '@/composables/useSwipeNavigation';
 import { useQuizSounds } from '@/composables/useQuizSounds';
 import { useTheme } from '@/composables/useTheme';
@@ -74,6 +81,15 @@ import {
     resolveCorrectIndices,
     resolveShortAnswerAccepted,
 } from '@/lib/quiz';
+import type { BattleRank, BattleStartingLives, BattleState } from '@/lib/quizBattle';
+import {
+    applyBattleAnswer,
+    BATTLE_LIVES_OPTIONS,
+    computeBattleRank,
+    createBattleState,
+    reconcileBattleState,
+    resolveBattleSoundCue,
+} from '@/lib/quizBattle';
 import type {
     Deck,
     QuizQuestion,
@@ -95,9 +111,28 @@ const tutorProviderLabel = 'AI';
 const tutorHeading = 'AI Tutor';
 const tutorThinkingLabel = 'Thinking…';
 
+const page = usePage();
 const { theme, toggleTheme } = useTheme();
-const { soundEnabled, toggleSoundEnabled, playAnswerCue } = useQuizSounds();
+const { soundEnabled, toggleSoundEnabled, playAnswerCue, playBattleCue } = useQuizSounds();
+const { battleModeEnabled, battleStartingLives, setBattleModeEnabled, setBattleStartingLives } =
+    useQuizBattleSettings();
 const { notifyApiError } = useToast();
+
+function parseUrlModeOverride(): 'battle' | 'practice' | null {
+    const url = page.url || '';
+    const queryIndex = url.indexOf('?');
+    let rawMode: string | null = null;
+    if (queryIndex !== -1) {
+        const queryPart = url.slice(queryIndex + 1).split('#')[0];
+        rawMode = new URLSearchParams(queryPart).get('mode');
+    } else if (typeof window !== 'undefined') {
+        rawMode = new URLSearchParams(window.location.search).get('mode');
+    }
+    if (rawMode === 'battle' || rawMode === 'practice') {
+        return rawMode;
+    }
+    return null;
+}
 
 function shuffleArray<T>(items: T[]): T[] {
     const copy = [...items];
@@ -170,6 +205,24 @@ const sessionQuestions = ref<SessionQuizQuestion[]>(buildSessionQuestions(props.
 const sessionLogs = ref<QuizSessionLog[]>([...props.session_logs]);
 const sessionMode = ref<'full' | 'missed'>('full');
 const examMode = ref(false);
+const urlModeOverride = ref<'battle' | 'practice' | null>(parseUrlModeOverride());
+const battleMode = ref(urlModeOverride.value === 'battle');
+const activeBattleLives = ref<BattleStartingLives>(battleStartingLives.value);
+const battleAnswerOrder = ref<number[]>([]);
+const battleState = ref<BattleState>(
+    createBattleState({
+        questionCount: sessionQuestions.value.length,
+        deckId: props.deck.id,
+        maxLives: activeBattleLives.value,
+    }),
+);
+const battleStartConfirmOpen = ref(false);
+const draftBattleMode = ref(false);
+const draftBattleLives = ref<BattleStartingLives>(3);
+const battleCardShaking = ref(false);
+let battleShakeTimerId: ReturnType<typeof setTimeout> | null = null;
+let battleLivesOverriddenInSetup = false;
+let hydratedBattlePreferenceApplied = false;
 const timeLimitMinutes = ref(0);
 const questionCountLimit = ref(0);
 const selectedQuestionTypes = ref<QuizQuestionType[]>([
@@ -208,6 +261,7 @@ const formattedRemainingTime = computed(() => {
 
 const isTimerLow = computed(() => remainingSeconds.value !== null && remainingSeconds.value <= 60);
 const isExamActive = computed(() => examMode.value && !finished.value);
+const isBattleEnded = computed(() => battleMode.value && battleState.value.outcome !== 'ongoing');
 const currentIndex = ref(0);
 const answers = ref<Record<number, QuizAnswer>>({});
 const draftMultipleByQuestion = ref<Record<number, number[]>>({});
@@ -337,7 +391,7 @@ const needsExplicitSubmit = computed(
 
 const canSubmitDraft = computed(() => {
     const q = currentQuestion.value;
-    if (!q || isAnswered.value) return false;
+    if (!q || isAnswered.value || isBattleEnded.value) return false;
     if (q.question_type === 'multiple_select') {
         return draftMultipleSelection.value.length > 0;
     }
@@ -371,13 +425,20 @@ const showTutorPane = computed(
 
 const answeredCount = computed(() => Object.keys(answers.value).length);
 
+const effectiveTotalQuestions = computed(() => {
+    if (battleMode.value && finished.value) {
+        return answeredCount.value;
+    }
+    return sessionQuestions.value.length;
+});
+
 const correctCount = computed(
     () => sessionQuestions.value.filter((q) => isAnswerCorrect(q, answers.value[q.id])).length,
 );
 
 const wrongCount = computed(() => {
     if (finished.value) {
-        return Math.max(0, sessionQuestions.value.length - correctCount.value);
+        return Math.max(0, effectiveTotalQuestions.value - correctCount.value);
     }
     return sessionQuestions.value.filter(
         (q) => answers.value[q.id] !== undefined && !isAnswerCorrect(q, answers.value[q.id]),
@@ -387,7 +448,7 @@ const wrongCount = computed(() => {
 const missedQuestions = computed(() =>
     sessionQuestions.value.filter((q) => {
         const answer = answers.value[q.id];
-        if (!finished.value && answer === undefined) {
+        if ((!finished.value || battleMode.value) && answer === undefined) {
             return false;
         }
         return !isAnswerCorrect(q, answer);
@@ -407,7 +468,9 @@ const canGoNext = computed(() => !finished.value && currentIndex.value + 1 < ses
 const canSwipeNext = computed(
     () =>
         canGoNext.value ||
-        (!finished.value && currentIndex.value + 1 === sessionQuestions.value.length && allAnswered.value),
+        (!finished.value &&
+            currentIndex.value + 1 === sessionQuestions.value.length &&
+            (allAnswered.value || isBattleEnded.value)),
 );
 
 const questionTransitionName = computed(() =>
@@ -420,13 +483,26 @@ const progressPercent = computed(() => {
 });
 
 const scorePercent = computed(() => {
-    if (sessionQuestions.value.length === 0) return 0;
-    return Math.round((correctCount.value / sessionQuestions.value.length) * 100);
+    const total = effectiveTotalQuestions.value;
+    if (total === 0) return 0;
+    return Math.round((correctCount.value / total) * 100);
 });
+
+const battleRank = computed<BattleRank>(() => computeBattleRank(battleState.value, scorePercent.value));
+
+function battleRankBadgeClass(rank: BattleRank): string {
+    if (rank === 'S') return 'border-warning-border bg-warning-subtle text-warning';
+    if (rank === 'A') return 'border-accent-border bg-accent-tint text-primary';
+    if (rank === 'B') return 'border-success-border bg-success-subtle text-success';
+    return 'border-border bg-secondary text-muted-foreground';
+}
 
 const filteredBreakdownQuestions = computed(() => {
     if (breakdownFilter.value === 'missed') {
-        return sessionQuestions.value.filter((q) => !isAnswerCorrect(q, answers.value[q.id]));
+        return missedQuestions.value;
+    }
+    if (battleMode.value && finished.value) {
+        return sessionQuestions.value.filter((q) => answers.value[q.id] !== undefined);
     }
     return sessionQuestions.value;
 });
@@ -457,23 +533,150 @@ const breakdownItems = computed<BreakdownItem[]>(() =>
     })),
 );
 
+function clearBattleShakeTimer(): void {
+    if (battleShakeTimerId !== null) {
+        clearTimeout(battleShakeTimerId);
+        battleShakeTimerId = null;
+    }
+}
+
+function triggerBattleCardShake(): void {
+    battleCardShaking.value = false;
+    clearBattleShakeTimer();
+    void nextTick(() => {
+        battleCardShaking.value = true;
+        battleShakeTimerId = setTimeout(() => {
+            battleCardShaking.value = false;
+            battleShakeTimerId = null;
+        }, 400);
+    });
+}
+
+function resetBattleState(): void {
+    clearBattleShakeTimer();
+    battleCardShaking.value = false;
+    battleAnswerOrder.value = [];
+    battleState.value = createBattleState({
+        questionCount: sessionQuestions.value.length,
+        deckId: props.deck.id,
+        maxLives: activeBattleLives.value,
+    });
+}
+
+function exitBattleToPractice(restartRun = false): void {
+    battleMode.value = false;
+    clearBattleShakeTimer();
+    battleCardShaking.value = false;
+    if (!urlModeOverride.value) {
+        setBattleModeEnabled(false);
+    }
+    if (restartRun) {
+        startQuizRun(props.questions, 'full');
+    }
+}
+
+function confirmStartFreshBattle(): void {
+    battleStartConfirmOpen.value = false;
+    examMode.value = false;
+    timeLimitMinutes.value = 0;
+    battleMode.value = true;
+    if (!urlModeOverride.value) {
+        setBattleModeEnabled(true);
+    }
+    if (!battleLivesOverriddenInSetup) {
+        activeBattleLives.value = battleStartingLives.value;
+    }
+    startQuizRun(props.questions, 'full');
+}
+
+function handleBattleQuickToggle(): void {
+    hydratedBattlePreferenceApplied = true;
+
+    if (battleMode.value) {
+        exitBattleToPractice(finished.value);
+        return;
+    }
+
+    if (answeredCount.value === 0 && !examMode.value && !finished.value) {
+        battleMode.value = true;
+        if (!urlModeOverride.value) {
+            setBattleModeEnabled(true);
+        }
+        if (!battleLivesOverriddenInSetup) {
+            activeBattleLives.value = battleStartingLives.value;
+        }
+        resetBattleState();
+        return;
+    }
+
+    battleStartConfirmOpen.value = true;
+}
+
+function setDraftExamMode(enabled: boolean): void {
+    draftExamMode.value = enabled;
+    if (enabled) {
+        draftBattleMode.value = false;
+    }
+}
+
+function setDraftBattleMode(enabled: boolean): void {
+    draftBattleMode.value = enabled;
+    if (enabled) {
+        draftExamMode.value = false;
+    }
+}
+
+watch(battleStartingLives, (nextLives) => {
+    if (!battleLivesOverriddenInSetup && answeredCount.value === 0 && !finished.value) {
+        activeBattleLives.value = nextLives;
+        if (battleMode.value) {
+            resetBattleState();
+        }
+    }
+});
+
 function recordAnswer(question: SessionQuizQuestion, answer: QuizAnswer): void {
+    if (!examMode.value && answers.value[question.id] !== undefined) return;
+    if (isBattleEnded.value) return;
+
     answers.value[question.id] = answer;
-    if (!examMode.value) {
-        playAnswerCue(isAnswerCorrect(question, answer));
+    const correct = isAnswerCorrect(question, answer);
+
+    if (battleMode.value && !examMode.value) {
+        if (!battleAnswerOrder.value.includes(question.id)) {
+            battleAnswerOrder.value = [...battleAnswerOrder.value, question.id];
+        }
+        const result = applyBattleAnswer(battleState.value, {
+            questionId: question.id,
+            isCorrect: correct,
+        });
+        if (result.applied) {
+            battleState.value = result.state;
+            if (result.events.some((event) => event.kind === 'player_hit')) {
+                triggerBattleCardShake();
+            }
+            const cue = resolveBattleSoundCue(result.events);
+            if (cue) {
+                playBattleCue(cue);
+            }
+        }
+    } else if (!examMode.value) {
+        playAnswerCue(correct);
     }
 }
 
 function selectSingleOption(originalIndex: number): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value)) return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value)) return;
     if (q.question_type !== 'single_choice' && q.question_type !== 'true_false') return;
     recordAnswer(q, { kind: 'single', index: originalIndex });
 }
 
 function toggleMultipleOption(originalIndex: number): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value) || q.question_type !== 'multiple_select') return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value) || q.question_type !== 'multiple_select') {
+        return;
+    }
     const current = draftMultipleByQuestion.value[q.id] ?? [];
     const next = current.includes(originalIndex)
         ? current.filter((idx) => idx !== originalIndex)
@@ -491,14 +694,14 @@ function toggleMultipleOption(originalIndex: number): void {
 
 function selectMatchLeft(leftIndex: number): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
     if (leftIndex < 0 || leftIndex >= q.matching_pairs.length) return;
     activeMatchLeftByQuestion.value[q.id] = leftIndex;
 }
 
 function selectMatchRight(rightOriginalIndex: number): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
 
     const currentMatches = draftMatchesByQuestion.value[q.id] ?? {};
     const total = q.matching_pairs.length;
@@ -541,7 +744,7 @@ function selectMatchRight(rightOriginalIndex: number): void {
 
 function unmatchLeft(leftIndex: number): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
     const next = { ...draftMatchesByQuestion.value[q.id] };
     delete next[leftIndex];
     draftMatchesByQuestion.value[q.id] = next;
@@ -553,7 +756,7 @@ function unmatchLeft(leftIndex: number): void {
 
 function clearMatches(): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value) || q.question_type !== 'matching') return;
     draftMatchesByQuestion.value[q.id] = {};
     activeMatchLeftByQuestion.value[q.id] = q.matching_pairs.length > 0 ? 0 : null;
     if (examMode.value) {
@@ -563,7 +766,7 @@ function clearMatches(): void {
 
 function submitShortAnswer(text: string): void {
     const q = currentQuestion.value;
-    if (!q || (!examMode.value && isAnswered.value)) return;
+    if (!q || isBattleEnded.value || (!examMode.value && isAnswered.value)) return;
     recordAnswer(q, { kind: 'short_answer', text });
 }
 
@@ -573,6 +776,8 @@ async function gradeShortAnswerWithAi(question: SessionQuizQuestion): Promise<vo
         return;
     }
 
+    const wasCorrect = isAnswerCorrect(question, answer);
+    const runId = quizRunId.value;
     gradeShortAnswerController?.abort();
     const controller = new AbortController();
     gradeShortAnswerController = controller;
@@ -597,7 +802,7 @@ async function gradeShortAnswerWithAi(question: SessionQuizQuestion): Promise<vo
         }
 
         const graded = (await res.json()) as ShortAnswerGradeResponse;
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || quizRunId.value !== runId) return;
 
         answers.value[question.id] = {
             kind: 'short_answer',
@@ -606,7 +811,40 @@ async function gradeShortAnswerWithAi(question: SessionQuizQuestion): Promise<vo
             aiFeedback: graded.feedback,
             gradedBy: graded.graded_by,
         };
-        if (!examMode.value) {
+        if (battleMode.value && !examMode.value) {
+            if (!battleAnswerOrder.value.includes(question.id)) {
+                battleAnswerOrder.value = [...battleAnswerOrder.value, question.id];
+            }
+            const questionById = new Map(sessionQuestions.value.map((q) => [q.id, q]));
+            const history = battleAnswerOrder.value
+                .map((qId) => {
+                    const target = questionById.get(qId);
+                    const recorded = answers.value[qId];
+                    if (!target || recorded === undefined) return null;
+                    return {
+                        questionId: qId,
+                        isCorrect: isAnswerCorrect(target, recorded),
+                    };
+                })
+                .filter((entry): entry is { questionId: number; isCorrect: boolean } => entry !== null);
+
+            const changed = wasCorrect !== graded.is_correct;
+            const nextState = reconcileBattleState({
+                questionCount: sessionQuestions.value.length,
+                deckId: props.deck.id,
+                maxLives: activeBattleLives.value,
+                history,
+                actionSequence: battleState.value.lastActionSequence + (changed ? 1 : 0),
+            });
+            battleState.value = nextState;
+
+            if (changed) {
+                const cue = resolveBattleSoundCue(nextState.lastEvents);
+                if (cue) {
+                    playBattleCue(cue);
+                }
+            }
+        } else if (!examMode.value) {
             playAnswerCue(graded.is_correct);
         }
     } catch (err) {
@@ -626,7 +864,7 @@ async function gradeShortAnswerWithAi(question: SessionQuizQuestion): Promise<vo
 
 function submitCurrentDraft(): void {
     const q = currentQuestion.value;
-    if (!q || isAnswered.value) return;
+    if (!q || isBattleEnded.value || isAnswered.value) return;
 
     if (q.question_type === 'multiple_select') {
         if (draftMultipleSelection.value.length === 0) return;
@@ -646,6 +884,11 @@ function submitCurrentDraft(): void {
 async function saveSessionLog(): Promise<void> {
     if (savingSession.value || sessionQuestions.value.length === 0) return;
 
+    const loggedTotal = battleMode.value ? answeredCount.value : sessionQuestions.value.length;
+    if (loggedTotal === 0) return;
+    const loggedCorrect = correctCount.value;
+    const loggedWrong = Math.max(0, loggedTotal - loggedCorrect);
+
     const runId = quizRunId.value;
     sessionSaveController?.abort();
     const controller = new AbortController();
@@ -663,9 +906,9 @@ async function saveSessionLog(): Promise<void> {
             },
             signal: controller.signal,
             body: JSON.stringify({
-                total_questions: sessionQuestions.value.length,
-                correct_count: correctCount.value,
-                wrong_count: wrongCount.value,
+                total_questions: loggedTotal,
+                correct_count: loggedCorrect,
+                wrong_count: loggedWrong,
             }),
         });
 
@@ -808,8 +1051,8 @@ function nextQuestion(fromSwipe = false): void {
         resetActiveTutorStream();
         transitionDirection.value = 'forward';
         currentIndex.value += 1;
-    } else if (!examMode.value && allAnswered.value) {
-        finishQuiz();
+    } else if (!examMode.value && (allAnswered.value || isBattleEnded.value)) {
+        finishQuiz(isBattleEnded.value);
     } else if (!fromSwipe && isAnswered.value && !examMode.value) {
         goToFirstUnanswered();
     }
@@ -840,6 +1083,10 @@ function startQuizRun(sourceQuestions: QuizQuestion[], mode: 'full' | 'missed'):
     draftMultipleByQuestion.value = {};
     draftMatchesByQuestion.value = {};
     activeMatchLeftByQuestion.value = {};
+    if (!battleLivesOverriddenInSetup) {
+        activeBattleLives.value = battleStartingLives.value;
+    }
+    resetBattleState();
     transitionDirection.value = 'forward';
     currentIndex.value = 0;
     resetDrag();
@@ -877,6 +1124,8 @@ function startQuizRun(sourceQuestions: QuizQuestion[], mode: 'full' | 'missed'):
 
 function openSetupDialog(): void {
     draftExamMode.value = examMode.value;
+    draftBattleMode.value = battleMode.value;
+    draftBattleLives.value = activeBattleLives.value;
     draftStarredOnly.value = starredOnly.value;
     draftTimeLimitMinutes.value = timeLimitMinutes.value;
     draftQuestionCountLimit.value = questionCountLimit.value;
@@ -897,7 +1146,19 @@ function toggleDraftQuestionType(kind: QuizQuestionType): void {
 }
 
 function applyQuizSetup(): void {
-    examMode.value = draftExamMode.value;
+    hydratedBattlePreferenceApplied = true;
+    const nextBattleMode = draftBattleMode.value;
+    const nextExamMode = nextBattleMode ? false : draftExamMode.value;
+    examMode.value = nextExamMode;
+    battleMode.value = nextBattleMode;
+    if (nextBattleMode) {
+        battleLivesOverriddenInSetup = true;
+        activeBattleLives.value = draftBattleLives.value;
+        setBattleStartingLives(draftBattleLives.value);
+    }
+    if (!urlModeOverride.value) {
+        setBattleModeEnabled(nextBattleMode);
+    }
     starredOnly.value = draftStarredOnly.value && starredQuestionIds.value.size > 0;
     timeLimitMinutes.value = Math.max(0, Math.min(180, Number(draftTimeLimitMinutes.value) || 0));
     questionCountLimit.value = Math.max(0, Number(draftQuestionCountLimit.value) || 0);
@@ -1239,6 +1500,17 @@ function handleKeydown(event: KeyboardEvent): void {
         return;
     }
 
+    if (isBattleEnded.value) {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            finishQuiz(true);
+        } else if (isAnswered.value && keyMatchesExplain(event) && !isFetching.value && !isStreaming.value) {
+            event.preventDefault();
+            void explainWithAi(q);
+        }
+        return;
+    }
+
     if (examMode.value || !isAnswered.value) {
         const key = event.key.toLowerCase();
 
@@ -1336,9 +1608,32 @@ function keyMatchesExplain(event: KeyboardEvent): boolean {
     return event.key.toLowerCase() === 'e';
 }
 
-onMounted(() => window.addEventListener('keydown', handleKeydown));
+onMounted(async () => {
+    window.addEventListener('keydown', handleKeydown);
+    await nextTick();
+    if (hydratedBattlePreferenceApplied) return;
+    hydratedBattlePreferenceApplied = true;
+
+    if (!battleLivesOverriddenInSetup && answeredCount.value === 0) {
+        activeBattleLives.value = battleStartingLives.value;
+    }
+
+    if (urlModeOverride.value === 'battle') {
+        examMode.value = false;
+        battleMode.value = true;
+        if (answeredCount.value === 0) {
+            resetBattleState();
+        }
+    } else if (urlModeOverride.value === 'practice') {
+        battleMode.value = false;
+    } else if (battleModeEnabled.value && !examMode.value && answeredCount.value === 0 && !finished.value) {
+        battleMode.value = true;
+        resetBattleState();
+    }
+});
 onBeforeUnmount(() => {
     window.removeEventListener('keydown', handleKeydown);
+    clearBattleShakeTimer();
     stopExamTimer();
     cancel();
     cancelSummary();
@@ -1385,6 +1680,13 @@ onBeforeUnmount(() => {
                             class="hidden shrink-0 text-[11px] sm:inline-flex"
                         >
                             Exam Mode
+                        </Badge>
+                        <Badge
+                            v-else-if="battleMode && sessionQuestions.length > 0"
+                            variant="tint"
+                            class="hidden shrink-0 text-[11px] sm:inline-flex"
+                        >
+                            Battle Mode
                         </Badge>
                         <Badge
                             v-if="starredOnly && sessionQuestions.length > 0"
@@ -1445,6 +1747,28 @@ onBeforeUnmount(() => {
                     >
                         <SlidersHorizontal />
                         <span class="hidden md:inline">Setup</span>
+                    </Button>
+
+                    <Button
+                        v-if="props.questions.length > 0"
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        class="h-7 gap-1 px-2 text-xs sm:gap-1.5 sm:px-2.5"
+                        :class="
+                            battleMode
+                                ? 'border-accent-border bg-accent-tint text-primary hover:bg-accent-tint/80 hover:text-primary'
+                                : ''
+                        "
+                        :aria-pressed="battleMode"
+                        :aria-label="battleMode ? 'Turn off Monster Battle Mode' : 'Turn on Monster Battle Mode'"
+                        :title="
+                            battleMode ? 'Battle Mode on (click to switch to Practice)' : 'Turn on Monster Battle Mode'
+                        "
+                        @click="handleBattleQuickToggle"
+                    >
+                        <Swords class="size-3.5" />
+                        <span class="hidden md:inline">Battle</span>
                     </Button>
 
                     <Sheet v-if="sessionLogs.length > 0">
@@ -1565,11 +1889,13 @@ onBeforeUnmount(() => {
                 >
                     <div
                         ref="swipeTarget"
-                        class="flex min-w-0 flex-col touch-pan-y"
+                        class="flex min-w-0 flex-col gap-3 touch-pan-y"
                         :class="isDragging ? 'cursor-grabbing select-none' : ''"
                     >
+                        <BattleArena v-if="battleMode" :state="battleState" />
                         <Card
                             class="relative flex flex-1 flex-col justify-between gap-0 overflow-hidden py-0 shadow-xs"
+                            :class="battleCardShaking ? 'battle-card-shake' : ''"
                         >
                             <Transition name="reveal-fade">
                                 <div
@@ -1601,7 +1927,15 @@ onBeforeUnmount(() => {
                                     "
                                 >
                                     <span>
-                                        {{ canGoNext ? 'Next' : allAnswered ? 'Score Breakdown' : 'Last question' }}
+                                        {{
+                                            canGoNext
+                                                ? 'Next'
+                                                : isBattleEnded
+                                                  ? 'Battle Results'
+                                                  : allAnswered
+                                                    ? 'Score Breakdown'
+                                                    : 'Last question'
+                                        }}
                                     </span>
                                     <ArrowRight class="size-3.5" />
                                 </div>
@@ -1671,70 +2005,95 @@ onBeforeUnmount(() => {
                                                 />
                                             </div>
 
-                                            <MultipleSelectQuestion
-                                                v-if="currentQuestion.question_type === 'multiple_select'"
-                                                :question="currentQuestion"
-                                                :draft-selection="draftMultipleSelection"
-                                                :submitted-indices="
-                                                    currentAnswer?.kind === 'multiple'
-                                                        ? currentAnswer.indices
-                                                        : undefined
-                                                "
-                                                :is-answered="isAnswered"
-                                                :hide-feedback="examMode"
-                                                @toggle="toggleMultipleOption"
-                                            />
+                                            <Alert
+                                                v-if="isBattleEnded && !isAnswered"
+                                                :variant="battleState.outcome === 'victory' ? 'success' : 'warning'"
+                                                class="py-2.5"
+                                            >
+                                                <AlertDescription class="text-xs">
+                                                    {{
+                                                        battleState.outcome === 'victory'
+                                                            ? 'Battle Victory! Answering is locked for this wave — view your battle results or browse questions you already answered.'
+                                                            : 'Battle ended in defeat. View your battle results, or continue in Practice to answer remaining questions.'
+                                                    }}
+                                                </AlertDescription>
+                                            </Alert>
 
-                                            <TrueFalseQuestion
-                                                v-else-if="currentQuestion.question_type === 'true_false'"
-                                                :question="currentQuestion"
-                                                :selected-index="
-                                                    currentAnswer?.kind === 'single' ? currentAnswer.index : undefined
+                                            <div
+                                                :class="
+                                                    isBattleEnded && !isAnswered ? 'pointer-events-none opacity-65' : ''
                                                 "
-                                                :is-answered="isAnswered"
-                                                :hide-feedback="examMode"
-                                                @select="selectSingleOption"
-                                            />
+                                                :inert="isBattleEnded && !isAnswered ? true : undefined"
+                                            >
+                                                <MultipleSelectQuestion
+                                                    v-if="currentQuestion.question_type === 'multiple_select'"
+                                                    :question="currentQuestion"
+                                                    :draft-selection="draftMultipleSelection"
+                                                    :submitted-indices="
+                                                        currentAnswer?.kind === 'multiple'
+                                                            ? currentAnswer.indices
+                                                            : undefined
+                                                    "
+                                                    :is-answered="isAnswered"
+                                                    :hide-feedback="examMode"
+                                                    @toggle="toggleMultipleOption"
+                                                />
 
-                                            <MatchingQuestion
-                                                v-else-if="currentQuestion.question_type === 'matching'"
-                                                :question="currentQuestion"
-                                                :draft-matches="draftMatches"
-                                                :active-left-index="activeMatchLeft"
-                                                :submitted-matches="
-                                                    currentAnswer?.kind === 'matching'
-                                                        ? currentAnswer.matches
-                                                        : undefined
-                                                "
-                                                :is-answered="isAnswered"
-                                                :hide-feedback="examMode"
-                                                @select-left="selectMatchLeft"
-                                                @select-right="selectMatchRight"
-                                                @unmatch-left="unmatchLeft"
-                                                @clear-all="clearMatches"
-                                            />
+                                                <TrueFalseQuestion
+                                                    v-else-if="currentQuestion.question_type === 'true_false'"
+                                                    :question="currentQuestion"
+                                                    :selected-index="
+                                                        currentAnswer?.kind === 'single'
+                                                            ? currentAnswer.index
+                                                            : undefined
+                                                    "
+                                                    :is-answered="isAnswered"
+                                                    :hide-feedback="examMode"
+                                                    @select="selectSingleOption"
+                                                />
 
-                                            <ShortAnswerQuestion
-                                                v-else-if="currentQuestion.question_type === 'short_answer'"
-                                                :question="currentQuestion"
-                                                :answer="currentAnswer"
-                                                :is-answered="isAnswered"
-                                                :hide-feedback="examMode"
-                                                :grading-ai="gradingShortAnswerId === currentQuestion.id"
-                                                @submit="submitShortAnswer"
-                                                @grade-with-ai="gradeShortAnswerWithAi(currentQuestion)"
-                                            />
+                                                <MatchingQuestion
+                                                    v-else-if="currentQuestion.question_type === 'matching'"
+                                                    :question="currentQuestion"
+                                                    :draft-matches="draftMatches"
+                                                    :active-left-index="activeMatchLeft"
+                                                    :submitted-matches="
+                                                        currentAnswer?.kind === 'matching'
+                                                            ? currentAnswer.matches
+                                                            : undefined
+                                                    "
+                                                    :is-answered="isAnswered"
+                                                    :hide-feedback="examMode"
+                                                    @select-left="selectMatchLeft"
+                                                    @select-right="selectMatchRight"
+                                                    @unmatch-left="unmatchLeft"
+                                                    @clear-all="clearMatches"
+                                                />
 
-                                            <SingleChoiceQuestion
-                                                v-else
-                                                :question="currentQuestion"
-                                                :selected-index="
-                                                    currentAnswer?.kind === 'single' ? currentAnswer.index : undefined
-                                                "
-                                                :is-answered="isAnswered"
-                                                :hide-feedback="examMode"
-                                                @select="selectSingleOption"
-                                            />
+                                                <ShortAnswerQuestion
+                                                    v-else-if="currentQuestion.question_type === 'short_answer'"
+                                                    :question="currentQuestion"
+                                                    :answer="currentAnswer"
+                                                    :is-answered="isAnswered"
+                                                    :hide-feedback="examMode"
+                                                    :grading-ai="gradingShortAnswerId === currentQuestion.id"
+                                                    @submit="submitShortAnswer"
+                                                    @grade-with-ai="gradeShortAnswerWithAi(currentQuestion)"
+                                                />
+
+                                                <SingleChoiceQuestion
+                                                    v-else
+                                                    :question="currentQuestion"
+                                                    :selected-index="
+                                                        currentAnswer?.kind === 'single'
+                                                            ? currentAnswer.index
+                                                            : undefined
+                                                    "
+                                                    :is-answered="isAnswered"
+                                                    :hide-feedback="examMode"
+                                                    @select="selectSingleOption"
+                                                />
+                                            </div>
 
                                             <!-- Compact Inline Rationale Feedback -->
                                             <Transition name="reveal-fade">
@@ -1791,7 +2150,19 @@ onBeforeUnmount(() => {
                                 class="flex flex-col gap-3 border-t border-border bg-muted/35 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-7 sm:py-3.5"
                             >
                                 <div class="hidden items-center gap-3 text-xs text-muted-foreground sm:flex">
-                                    <template v-if="!isAnswered">
+                                    <template v-if="isBattleEnded">
+                                        <span class="inline-flex items-center gap-1.5"> <Kbd>Enter</Kbd> results </span>
+                                        <span v-if="isAnswered" class="inline-flex items-center gap-1.5">
+                                            <Kbd>E</Kbd> explain
+                                        </span>
+                                        <span
+                                            v-if="sessionQuestions.length > 1"
+                                            class="inline-flex items-center gap-1.5"
+                                        >
+                                            <Kbd>←</Kbd><Kbd>→</Kbd> navigate
+                                        </span>
+                                    </template>
+                                    <template v-else-if="!isAnswered">
                                         <span
                                             v-if="currentQuestion.question_type === 'true_false'"
                                             class="inline-flex items-center gap-1.5"
@@ -1859,7 +2230,37 @@ onBeforeUnmount(() => {
                                     </Button>
 
                                     <div class="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
-                                        <template v-if="examMode">
+                                        <template v-if="isBattleEnded">
+                                            <Button
+                                                v-if="battleState.outcome === 'defeat'"
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                class="h-10 justify-center sm:h-8"
+                                                @click="exitBattleToPractice(false)"
+                                            >
+                                                Continue in Practice
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                class="h-10 flex-1 justify-center sm:h-8 sm:flex-initial"
+                                                @click="finishQuiz(true)"
+                                            >
+                                                <Trophy v-if="battleState.outcome === 'victory'" />
+                                                <Skull v-else />
+                                                <span>
+                                                    {{
+                                                        battleState.outcome === 'victory'
+                                                            ? 'Claim Victory & View Results'
+                                                            : 'Defeated · View Battle Results'
+                                                    }}
+                                                </span>
+                                                <ArrowRight />
+                                            </Button>
+                                        </template>
+
+                                        <template v-else-if="examMode">
                                             <Button
                                                 v-if="canGoNext"
                                                 type="button"
@@ -2098,7 +2499,30 @@ onBeforeUnmount(() => {
                     <div class="flex flex-col gap-4 lg:sticky lg:top-16">
                         <Card class="gap-4 py-5 shadow-xs">
                             <CardHeader class="px-5 text-center">
-                                <p class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+                                <template v-if="battleMode">
+                                    <div class="flex flex-col items-center gap-2">
+                                        <div class="flex items-center justify-center gap-2">
+                                            <Trophy
+                                                v-if="battleState.outcome === 'victory'"
+                                                class="size-5 text-warning"
+                                            />
+                                            <Skull v-else class="size-5 text-destructive" />
+                                            <p
+                                                class="text-xs font-semibold tracking-wider text-muted-foreground uppercase"
+                                            >
+                                                {{ battleState.outcome === 'victory' ? 'Battle Victory' : 'Defeated' }}
+                                            </p>
+                                        </div>
+                                        <Badge
+                                            variant="outline"
+                                            class="font-mono text-xs font-semibold"
+                                            :class="battleRankBadgeClass(battleRank)"
+                                        >
+                                            Rank {{ battleRank }}
+                                        </Badge>
+                                    </div>
+                                </template>
+                                <p v-else class="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                                     {{
                                         sessionMode === 'missed'
                                             ? 'Missed Questions Retake'
@@ -2113,7 +2537,10 @@ onBeforeUnmount(() => {
                                     {{ scorePercent }}%
                                 </p>
                                 <p class="text-xs text-muted-foreground">
-                                    {{ correctCount }} of {{ sessionQuestions.length }} answered correctly
+                                    {{ correctCount }} of {{ effectiveTotalQuestions }} answered correctly
+                                    <span v-if="battleMode && effectiveTotalQuestions < sessionQuestions.length">
+                                        ({{ sessionQuestions.length }} in wave)
+                                    </span>
                                 </p>
                                 <p
                                     v-if="sessionMode === 'missed' && wrongCount === 0"
@@ -2124,6 +2551,53 @@ onBeforeUnmount(() => {
                             </CardHeader>
 
                             <CardContent class="flex flex-col gap-4 px-5">
+                                <div v-if="battleMode" class="grid grid-cols-2 gap-2">
+                                    <div class="rounded-lg border border-border bg-muted/40 p-2.5 text-center">
+                                        <p
+                                            class="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground"
+                                        >
+                                            <Swords class="size-3 text-primary" />
+                                            Monsters Defeated
+                                        </p>
+                                        <p class="mt-0.5 font-mono text-lg font-bold text-foreground">
+                                            {{ battleState.monstersDefeated }}
+                                        </p>
+                                    </div>
+                                    <div class="rounded-lg border border-border bg-muted/40 p-2.5 text-center">
+                                        <p
+                                            class="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground"
+                                        >
+                                            <Heart class="size-3 text-destructive" />
+                                            Lives Left
+                                        </p>
+                                        <p class="mt-0.5 font-mono text-lg font-bold text-foreground">
+                                            {{ battleState.lives }} / {{ battleState.maxLives }}
+                                        </p>
+                                    </div>
+                                    <div class="rounded-lg border border-border bg-muted/40 p-2.5 text-center">
+                                        <p
+                                            class="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground"
+                                        >
+                                            <Trophy class="size-3 text-warning" />
+                                            Best Streak
+                                        </p>
+                                        <p class="mt-0.5 font-mono text-lg font-bold text-foreground">
+                                            {{ battleState.bestStreak }}
+                                        </p>
+                                    </div>
+                                    <div class="rounded-lg border border-border bg-muted/40 p-2.5 text-center">
+                                        <p
+                                            class="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground"
+                                        >
+                                            <Zap class="size-3 text-brand-spark" />
+                                            Total Damage
+                                        </p>
+                                        <p class="mt-0.5 font-mono text-lg font-bold text-foreground">
+                                            {{ battleState.totalDamageDealt }}
+                                        </p>
+                                    </div>
+                                </div>
+
                                 <div class="grid grid-cols-3 gap-2">
                                     <div
                                         class="rounded-lg border border-success-border bg-success-subtle p-2.5 text-center"
@@ -2144,7 +2618,7 @@ onBeforeUnmount(() => {
                                     <div class="rounded-lg border border-border bg-secondary p-2.5 text-center">
                                         <p class="text-[11px] font-medium text-muted-foreground">Total</p>
                                         <p class="mt-0.5 font-mono text-lg font-bold text-foreground">
-                                            {{ sessionQuestions.length }}
+                                            {{ effectiveTotalQuestions }}
                                         </p>
                                     </div>
                                 </div>
@@ -2156,7 +2630,38 @@ onBeforeUnmount(() => {
                                     <AlertDescription>{{ sessionSaveError }}</AlertDescription>
                                 </Alert>
 
-                                <div class="flex flex-col gap-2">
+                                <div v-if="battleMode" class="flex flex-col gap-2">
+                                    <Button type="button" class="w-full" @click="retakeFullQuiz">
+                                        <Swords />
+                                        Rematch Battle
+                                    </Button>
+                                    <Button
+                                        v-if="missedQuestions.length > 0"
+                                        type="button"
+                                        variant="secondary"
+                                        class="w-full"
+                                        @click="retakeMissedQuestions"
+                                    >
+                                        <RefreshCw />
+                                        Retake Missed Questions ({{ missedQuestions.length }})
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        class="w-full"
+                                        @click="exitBattleToPractice(true)"
+                                    >
+                                        <RotateCcw />
+                                        Switch to Practice Mode
+                                    </Button>
+                                    <Button as-child variant="outline" class="w-full">
+                                        <Link :href="`/decks/${deck.id}`" prefetch>
+                                            <ArrowLeft />
+                                            Back to Deck
+                                        </Link>
+                                    </Button>
+                                </div>
+                                <div v-else class="flex flex-col gap-2">
                                     <Button
                                         v-if="wrongCount > 0"
                                         type="button"
@@ -2259,7 +2764,7 @@ onBeforeUnmount(() => {
                             </CardHeader>
                             <CardContent class="p-4">
                                 <p v-if="isSummaryFetching && !displayedSummary" class="text-xs text-muted-foreground">
-                                    {{ tutorThinkingLabel }} Analyzing your {{ sessionQuestions.length }} answers…
+                                    {{ tutorThinkingLabel }} Analyzing your {{ effectiveTotalQuestions }} answers…
                                 </p>
                                 <Alert
                                     v-else-if="summaryError && !displayedSummary"
@@ -2284,7 +2789,7 @@ onBeforeUnmount(() => {
                                         :variant="breakdownFilter === 'all' ? 'default' : 'outline'"
                                         @click="breakdownFilter = 'all'"
                                     >
-                                        All ({{ sessionQuestions.length }})
+                                        All ({{ effectiveTotalQuestions }})
                                     </Button>
                                     <Button
                                         type="button"
@@ -2503,8 +3008,50 @@ onBeforeUnmount(() => {
                     <Switch
                         id="quiz-exam-mode"
                         :model-value="draftExamMode"
-                        @update:model-value="draftExamMode = Boolean($event)"
+                        @update:model-value="setDraftExamMode(Boolean($event))"
                     />
+                </div>
+
+                <div class="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+                    <div class="flex items-center justify-between gap-4">
+                        <div class="min-w-0">
+                            <Label for="quiz-battle-mode" class="cursor-pointer text-xs font-semibold">
+                                Monster Battle Mode
+                            </Label>
+                            <p class="text-[11px] text-muted-foreground">
+                                Fight a wave of study monsters with streaks, crits, and hearts. Mutually exclusive with
+                                Exam Mode.
+                            </p>
+                        </div>
+                        <Switch
+                            id="quiz-battle-mode"
+                            :model-value="draftBattleMode"
+                            @update:model-value="setDraftBattleMode(Boolean($event))"
+                        />
+                    </div>
+                    <div v-if="draftBattleMode" class="flex flex-col gap-1.5 border-t border-border/70 pt-2.5">
+                        <Label class="text-[11px] font-medium text-muted-foreground">Starting Lives</Label>
+                        <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                            <button
+                                v-for="option in BATTLE_LIVES_OPTIONS"
+                                :key="option.value"
+                                type="button"
+                                :aria-pressed="draftBattleLives === option.value"
+                                class="flex flex-col items-start rounded-md border px-2.5 py-1.5 text-left transition-colors"
+                                :class="
+                                    draftBattleLives === option.value
+                                        ? 'border-primary bg-accent-tint text-foreground'
+                                        : 'border-border bg-card text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+                                "
+                                @click="draftBattleLives = option.value"
+                            >
+                                <span class="text-[11px] leading-tight font-semibold">{{ option.label }}</span>
+                                <span class="mt-0.5 text-[10px] leading-tight text-muted-foreground">
+                                    {{ option.description }}
+                                </span>
+                            </button>
+                        </div>
+                    </div>
                 </div>
 
                 <div
@@ -2610,6 +3157,23 @@ onBeforeUnmount(() => {
             <AlertDialogFooter>
                 <AlertDialogCancel>Keep Answering</AlertDialogCancel>
                 <Button type="button" @click="finishQuiz(true)">Submit Exam</Button>
+            </AlertDialogFooter>
+        </AlertDialogContent>
+    </AlertDialog>
+
+    <!-- Confirm Starting a Fresh Battle Mid-Session -->
+    <AlertDialog :open="battleStartConfirmOpen" @update:open="battleStartConfirmOpen = $event">
+        <AlertDialogContent>
+            <AlertDialogHeader>
+                <AlertDialogTitle>Start a fresh Battle?</AlertDialogTitle>
+                <AlertDialogDescription>
+                    Starting Monster Battle Mode will reset your current answers and any exam progress so you can begin
+                    with full hearts and a fresh monster wave.
+                </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <Button type="button" @click="confirmStartFreshBattle">Start Battle</Button>
             </AlertDialogFooter>
         </AlertDialogContent>
     </AlertDialog>
