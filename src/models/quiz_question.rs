@@ -14,6 +14,7 @@ pub enum QuizQuestionType {
     MultipleSelect,
     TrueFalse,
     Matching,
+    ShortAnswer,
 }
 
 impl QuizQuestionType {
@@ -23,6 +24,7 @@ impl QuizQuestionType {
             Self::MultipleSelect => "multiple_select",
             Self::TrueFalse => "true_false",
             Self::Matching => "matching",
+            Self::ShortAnswer => "short_answer",
         }
     }
 
@@ -32,6 +34,7 @@ impl QuizQuestionType {
             Self::MultipleSelect => "Multiple Answer",
             Self::TrueFalse => "True / False",
             Self::Matching => "Matching",
+            Self::ShortAnswer => "Short Answer",
         }
     }
 }
@@ -48,6 +51,7 @@ pub struct QuizQuestion {
     pub deck_id: u64,
     #[default]
     pub source_chunk_index: i32,
+    pub source_citation: Option<String>,
     #[default]
     pub question_type: QuizQuestionType,
     pub question: String,
@@ -57,6 +61,8 @@ pub struct QuizQuestion {
     pub correct_indices: db::Json<Vec<i16>>,
     #[default]
     pub matching_pairs: db::Json<Vec<MatchingPair>>,
+    #[default]
+    pub accepted_answers: db::Json<Vec<String>>,
     pub rationale: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -67,7 +73,10 @@ pub struct QuizQuestion {
 
 impl QuizQuestion {
     pub fn resolved_correct_indices(&self) -> Vec<usize> {
-        if self.question_type == QuizQuestionType::Matching {
+        if matches!(
+            self.question_type,
+            QuizQuestionType::Matching | QuizQuestionType::ShortAnswer
+        ) {
             return Vec::new();
         }
 
@@ -162,6 +171,21 @@ impl QuizQuestionFactory {
                         left: "DNS".to_owned(),
                         right: "Resolves domain names".to_owned(),
                     },
+                ]))
+        })
+    }
+
+    pub fn short_answer(self) -> Self {
+        self.state(|question, _| {
+            question
+                .question_type(QuizQuestionType::ShortAnswer)
+                .options(db::Json(vec![]))
+                .correct_index(0)
+                .correct_indices(db::Json(vec![]))
+                .matching_pairs(db::Json(vec![]))
+                .accepted_answers(db::Json(vec![
+                    "Transmission Control Protocol".to_owned(),
+                    "TCP".to_owned(),
                 ]))
         })
     }

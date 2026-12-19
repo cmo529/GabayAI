@@ -9,6 +9,7 @@ pub struct Flashcard {
     pub deck_id: u64,
     #[default]
     pub source_chunk_index: i32,
+    pub source_citation: Option<String>,
     pub front: String,
     pub back: String,
     pub hint: Option<String>,
@@ -19,6 +20,12 @@ pub struct Flashcard {
     pub interval_days: i32,
     #[default]
     pub repetitions: i32,
+    #[default]
+    pub fsrs_stability: f64,
+    #[default]
+    pub fsrs_difficulty: f64,
+    #[default]
+    pub fsrs_lapses: i32,
     pub next_review_at: Timestamp,
     pub last_reviewed_at: Option<Timestamp>,
     pub created_at: Timestamp,
