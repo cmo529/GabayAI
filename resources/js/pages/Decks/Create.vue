@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Head, Link, useForm } from '@inertiajs/vue3';
+import { Head, Link, useForm, usePage } from '@inertiajs/vue3';
 import {
     AlertCircle,
     ArrowLeft,
@@ -7,55 +7,42 @@ import {
     Camera,
     ChevronDown,
     ChevronUp,
-    Cloud,
     FileJson,
     FileText,
+    Globe,
     HelpCircle,
     Images,
     Layers,
     Loader2,
-    Server,
+    Lock,
     Upload,
     X,
 } from '@/components/icons';
 import { computed, onUnmounted, ref, watch } from 'vue';
 
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import TagCombobox from '@/components/TagCombobox.vue';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { useToast } from '@/composables/useToast';
-import { extractResponseErrorMessage, parseUnknownErrorMessage } from '@/lib/apiErrors';
-import { readXsrfToken } from '@/lib/csrf';
 import { MAX_PHOTOS_PER_DECK, type OptimizedPhoto, formatBytes, optimizePhotoForUpload } from '@/lib/photoOptimizer';
-import type {
-    AiProvider,
-    CreateProviderModels,
-    GenerationMode,
-    GoogleAiModel,
-    OllamaModel,
-    TagSummary,
-} from '@/types/gabay';
+import type { AuthUser, GenerationDensity, GenerationDifficulty, GenerationMode, TagSummary } from '@/types/gabay';
 
 const props = defineProps<{
-    default_provider: AiProvider;
-    default_model: string;
-    ollama_base_url: string;
-    ollama_default_model: string;
-    google_ai_default_model: string;
-    google_ai_configured: boolean;
-    provider_models?: CreateProviderModels;
+    ai_configured: boolean;
     initial_mode?: 'paste' | 'upload' | 'photos' | 'import';
     tags: TagSummary[];
     initial_tag_id?: number | null;
 }>();
 
-const { notifyApiError } = useToast();
+const page = usePage<{
+    auth?: { user: AuthUser | null };
+}>();
+const isAdmin = computed(() => page.props.auth?.user?.role === 'admin');
 
 const inputMode = ref<'paste' | 'upload' | 'photos' | 'import'>(props.initial_mode ?? 'paste');
 const jsonInputMode = ref<'file' | 'paste'>('file');
@@ -69,50 +56,16 @@ const photoClientError = ref<string | null>(null);
 const draggedPhotoIndex = ref<number | null>(null);
 let photoSessionVersion = 0;
 
-const ollamaModels = ref<OllamaModel[]>(props.provider_models?.ollama_models ?? []);
-const googleModels = ref<GoogleAiModel[]>(props.provider_models?.google_models ?? []);
-const fetchedOllama = ref(props.default_provider === 'ollama' && props.provider_models !== undefined);
-const fetchedGoogle = ref(props.default_provider === 'google_ai_studio' && props.provider_models !== undefined);
-const loadingModels = ref(false);
-const providerModelError = ref<string | null>(props.provider_models?.error ?? null);
-let modelFetchController: AbortController | null = null;
-
-watch(
-    () => props.provider_models,
-    (data) => {
-        if (!data) return;
-        if (data.provider === 'ollama') {
-            ollamaModels.value = Array.isArray(data.ollama_models) ? data.ollama_models : [];
-            fetchedOllama.value = true;
-        } else {
-            googleModels.value = Array.isArray(data.google_models) ? data.google_models : [];
-            fetchedGoogle.value = true;
-        }
-
-        if (data.error) {
-            if (form.ai_provider === data.provider) {
-                providerModelError.value = data.error;
-            }
-            notifyApiError(data.error, {
-                fallbackTitle:
-                    data.provider === 'google_ai_studio' ? 'Google AI Studio error' : 'Ollama connection error',
-                key: `create-models-${data.provider}`,
-            });
-        } else if (form.ai_provider === data.provider) {
-            providerModelError.value = null;
-        }
-    },
-    { immediate: true },
-);
-
 const form = useForm<{
     title: string;
     description: string;
-    tag_id: number | null;
-    tag_name?: string;
-    ai_provider: AiProvider;
-    model_name: string;
+    tag_ids: number[];
+    is_public: boolean;
     generation_mode: GenerationMode;
+    difficulty: GenerationDifficulty;
+    density: GenerationDensity;
+    output_language: string;
+    custom_instructions: string;
     raw_notes: string;
     source_file: File | null;
     photos: File[];
@@ -121,16 +74,21 @@ const form = useForm<{
 }>({
     title: '',
     description: '',
-    tag_id: props.initial_tag_id ?? null,
-    ai_provider: props.default_provider,
-    model_name: props.default_model,
+    tag_ids: props.initial_tag_id ? [props.initial_tag_id] : [],
+    is_public: false,
     generation_mode: 'both',
+    difficulty: 'standard',
+    density: 'normal',
+    output_language: '',
+    custom_instructions: '',
     raw_notes: '',
     source_file: null,
     photos: [],
     cards_json: '',
     cards_file: null,
 });
+
+const aiConfigurationError = computed(() => (form.errors as Record<string, string | undefined>).ai_provider ?? null);
 
 const availableTags = ref<TagSummary[]>([...props.tags]);
 
@@ -145,8 +103,27 @@ function handleTagCreated(tag: TagSummary): void {
     if (!availableTags.value.some((existing) => existing.id === tag.id)) {
         availableTags.value = [...availableTags.value, tag];
     }
-    form.clearErrors('tag_id', 'tag_name');
+    form.clearErrors('tag_ids');
 }
+
+const difficultyOptions: Array<{ value: GenerationDifficulty; label: string; hint: string }> = [
+    { value: 'intro', label: 'Intro', hint: 'Foundational definitions & gentle checks' },
+    { value: 'standard', label: 'Standard', hint: 'Balanced recall & application' },
+    { value: 'exam_hard', label: 'Exam Hard', hint: 'Edge cases, distinctions & synthesis' },
+];
+
+const densityOptions: Array<{ value: GenerationDensity; label: string; hint: string }> = [
+    { value: 'light', label: 'Light', hint: 'Key takeaways only' },
+    { value: 'normal', label: 'Normal', hint: 'Complete core coverage' },
+    { value: 'thorough', label: 'Thorough', hint: 'Granular details & examples' },
+];
+
+const languagePresets = [
+    { value: '', label: 'Auto (Match Source)' },
+    { value: 'English', label: 'English' },
+    { value: 'Filipino', label: 'Filipino' },
+    { value: 'Taglish', label: 'Taglish' },
+] as const;
 
 const generationModeOptions: Array<{
     value: GenerationMode;
@@ -157,19 +134,19 @@ const generationModeOptions: Array<{
     {
         value: 'both',
         label: 'Both (Deck & Quiz)',
-        description: 'Flashcards + adaptive quiz (MCQ, multi-answer, T/F, matching)',
+        description: 'Key-concept flashcards + situational & multi-format quiz',
         icon: Layers,
     },
     {
         value: 'flashcards_only',
         label: 'Deck Only (Flashcards)',
-        description: 'Spaced-repetition flashcards only',
+        description: 'Active-recall flashcards from key terms and concepts',
         icon: BookOpen,
     },
     {
         value: 'quiz_only',
         label: 'Quiz Only',
-        description: 'MCQ, multi-answer, T/F, and matching questions',
+        description: 'Situational & applied quiz (MCQ, multi-answer, T/F, matching)',
         icon: HelpCircle,
     },
 ];
@@ -182,7 +159,7 @@ const submitButtonLabel = computed(() => {
         return inputMode.value === 'import' ? 'Importing Cards…' : 'Starting Workflow…';
     }
     if (inputMode.value === 'import') {
-        return 'Import Deck from JSON';
+        return 'Import Deck';
     }
     if (form.generation_mode === 'flashcards_only') {
         return 'Generate Flashcards';
@@ -206,194 +183,6 @@ const photoServerError = computed(() => {
     }
     return inputMode.value === 'photos' ? errors.raw_notes : undefined;
 });
-
-const ollamaModelOptions = computed(() => {
-    if (
-        form.ai_provider === 'ollama' &&
-        form.model_name.trim() &&
-        !ollamaModels.value.some((m) => m.name === form.model_name.trim())
-    ) {
-        return [{ name: form.model_name.trim(), size: 0, modified_at: '' }, ...ollamaModels.value];
-    }
-    return ollamaModels.value;
-});
-
-const googleModelOptions = computed(() => {
-    if (
-        form.ai_provider === 'google_ai_studio' &&
-        form.model_name.trim() &&
-        !googleModels.value.some((m) => m.name === form.model_name.trim())
-    ) {
-        return [
-            {
-                name: form.model_name.trim(),
-                display_name: form.model_name.trim(),
-                description: '',
-                input_token_limit: 0,
-                output_token_limit: 0,
-            },
-            ...googleModels.value,
-        ];
-    }
-    return googleModels.value;
-});
-
-const isWaitingInitialModels = computed(
-    () =>
-        inputMode.value !== 'import' &&
-        form.ai_provider === props.default_provider &&
-        props.provider_models === undefined &&
-        (props.default_provider === 'ollama' || props.google_ai_configured),
-);
-
-async function handleProviderChange(value: unknown): Promise<void> {
-    if (value !== 'ollama' && value !== 'google_ai_studio') return;
-    const provider: AiProvider = value;
-    if (form.ai_provider === provider) return;
-
-    modelFetchController?.abort();
-    modelFetchController = null;
-    loadingModels.value = false;
-    providerModelError.value = null;
-
-    form.ai_provider = provider;
-    form.clearErrors('ai_provider', 'model_name');
-    form.model_name = provider === 'ollama' ? props.ollama_default_model : props.google_ai_default_model;
-
-    if (provider === 'ollama' && !fetchedOllama.value) {
-        const controller = new AbortController();
-        modelFetchController = controller;
-        loadingModels.value = true;
-        try {
-            const response = await fetch('/settings/ollama-models', {
-                headers: { Accept: 'application/json' },
-                signal: controller.signal,
-            });
-            if (!response.ok) {
-                const message = await extractResponseErrorMessage(response, 'Failed to fetch Ollama models');
-                if (!controller.signal.aborted && form.ai_provider === provider) {
-                    providerModelError.value = message;
-                    notifyApiError(message, {
-                        fallbackTitle: 'Ollama connection error',
-                        key: 'create-models-ollama',
-                    });
-                }
-                return;
-            }
-            const payload = (await response.json()) as {
-                connected: boolean;
-                models?: OllamaModel[];
-                error?: string | null;
-            };
-            if (controller.signal.aborted || form.ai_provider !== provider) {
-                return;
-            }
-            ollamaModels.value = Array.isArray(payload.models) ? payload.models : [];
-            fetchedOllama.value = true;
-            if (!payload.connected && payload.error) {
-                providerModelError.value = payload.error;
-                notifyApiError(payload.error, {
-                    fallbackTitle: 'Ollama connection error',
-                    key: 'create-models-ollama',
-                });
-            } else if (
-                payload.connected &&
-                ollamaModels.value.length > 0 &&
-                !ollamaModels.value.some((m) => m.name === form.model_name)
-            ) {
-                form.model_name = ollamaModels.value[0].name;
-            }
-        } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
-                return;
-            }
-            const message = parseUnknownErrorMessage(err, 'Failed to fetch Ollama models.');
-            if (form.ai_provider === provider) {
-                providerModelError.value = message;
-                notifyApiError(message, {
-                    fallbackTitle: 'Ollama connection error',
-                    key: 'create-models-ollama',
-                });
-            }
-        } finally {
-            if (modelFetchController === controller) {
-                modelFetchController = null;
-                loadingModels.value = false;
-            }
-        }
-    } else if (provider === 'google_ai_studio' && !fetchedGoogle.value && props.google_ai_configured) {
-        const controller = new AbortController();
-        modelFetchController = controller;
-        loadingModels.value = true;
-        try {
-            const response = await fetch('/settings/google-ai-models', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Accept: 'application/json',
-                    'X-XSRF-TOKEN': readXsrfToken(),
-                },
-                signal: controller.signal,
-                body: JSON.stringify({ api_key: null }),
-            });
-            if (!response.ok) {
-                const message = await extractResponseErrorMessage(response, 'Failed to fetch Gemini models');
-                if (!controller.signal.aborted && form.ai_provider === provider) {
-                    providerModelError.value = message;
-                    notifyApiError(message, {
-                        fallbackTitle: 'Google AI Studio error',
-                        key: 'create-models-google_ai_studio',
-                    });
-                }
-                return;
-            }
-            const payload = (await response.json()) as {
-                connected: boolean;
-                models?: GoogleAiModel[];
-                error?: string | null;
-            };
-            if (controller.signal.aborted || form.ai_provider !== provider) {
-                return;
-            }
-            googleModels.value = Array.isArray(payload.models) ? payload.models : [];
-            fetchedGoogle.value = true;
-            if (!payload.connected && payload.error) {
-                providerModelError.value = payload.error;
-                notifyApiError(payload.error, {
-                    fallbackTitle: 'Google AI Studio error',
-                    key: 'create-models-google_ai_studio',
-                });
-            } else if (
-                payload.connected &&
-                googleModels.value.length > 0 &&
-                !googleModels.value.some((m) => m.name === form.model_name)
-            ) {
-                const preferred =
-                    googleModels.value.find((m) => m.name === 'gemini-2.5-flash') ??
-                    googleModels.value.find((m) => m.name.includes('flash')) ??
-                    googleModels.value[0];
-                form.model_name = preferred.name;
-            }
-        } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
-                return;
-            }
-            const message = parseUnknownErrorMessage(err, 'Failed to fetch Gemini models.');
-            if (form.ai_provider === provider) {
-                providerModelError.value = message;
-                notifyApiError(message, {
-                    fallbackTitle: 'Google AI Studio error',
-                    key: 'create-models-google_ai_studio',
-                });
-            }
-        } finally {
-            if (modelFetchController === controller) {
-                modelFetchController = null;
-                loadingModels.value = false;
-            }
-        }
-    }
-}
 
 function handleModeChange(value: string | number): void {
     const mode = String(value) as 'paste' | 'upload' | 'photos' | 'import';
@@ -566,8 +355,6 @@ function clearPhotos(): void {
 }
 
 onUnmounted(() => {
-    modelFetchController?.abort();
-    modelFetchController = null;
     clearPhotos();
 });
 
@@ -622,10 +409,17 @@ function applyJsonFile(file: File | null): void {
     }
 
     const fallbackTitle = file.name
-        .replace(/\.json$/i, '')
-        .replace(/-cards$/i, '')
+        .replace(/\.(json|csv|tsv|txt)$/i, '')
+        .replace(/-(cards|anki)$/i, '')
         .replace(/[_-]+/g, ' ')
         .trim();
+
+    if (!/\.json$/i.test(file.name)) {
+        if (!form.title.trim() && fallbackTitle) {
+            form.title = fallbackTitle;
+        }
+        return;
+    }
 
     file.text()
         .then((text) => {
@@ -674,16 +468,27 @@ function applyJsonFile(file: File | null): void {
 }
 
 function submit(): void {
-    const tagPayload = form.tag_id !== null ? { tag_id: form.tag_id } : {};
+    const tagPayload = form.tag_ids.length > 0 ? { tag_ids: form.tag_ids } : {};
 
     if (inputMode.value === 'import') {
-        form.transform((data) => ({
-            title: data.title,
-            description: data.description,
-            ...tagPayload,
-            ...(jsonInputMode.value === 'file' ? { cards_file: data.cards_file } : { cards_json: data.cards_json }),
-        })).post('/decks/import', {
+        form.transform((data) => {
+            const trimmed = data.cards_json.trim();
+            const pastedPayload =
+                jsonInputMode.value === 'file'
+                    ? { cards_file: data.cards_file }
+                    : trimmed.startsWith('{') || trimmed.startsWith('[')
+                      ? { cards_json: data.cards_json }
+                      : { cards_text: data.cards_json };
+            return {
+                title: data.title,
+                description: data.description,
+                is_public: data.is_public,
+                ...tagPayload,
+                ...pastedPayload,
+            };
+        }).post('/decks/import', {
             forceFormData: true,
+            queryStringArrayFormat: 'brackets',
         });
         return;
     }
@@ -700,10 +505,13 @@ function submit(): void {
         form.transform((data) => ({
             title: data.title,
             description: data.description,
+            is_public: data.is_public,
             ...tagPayload,
-            ai_provider: data.ai_provider,
-            model_name: data.model_name,
             generation_mode: data.generation_mode,
+            difficulty: data.difficulty,
+            density: data.density,
+            output_language: data.output_language.trim() || null,
+            custom_instructions: data.custom_instructions.trim() || null,
             photos: photoItems.value.map((item) => item.file),
         })).post('/decks', {
             forceFormData: true,
@@ -715,13 +523,17 @@ function submit(): void {
     form.transform((data) => ({
         title: data.title,
         description: data.description,
+        is_public: data.is_public,
         ...tagPayload,
-        ai_provider: data.ai_provider,
-        model_name: data.model_name,
         generation_mode: data.generation_mode,
+        difficulty: data.difficulty,
+        density: data.density,
+        output_language: data.output_language.trim() || null,
+        custom_instructions: data.custom_instructions.trim() || null,
         ...(inputMode.value === 'upload' ? { source_file: data.source_file } : { raw_notes: data.raw_notes }),
     })).post('/decks', {
         forceFormData: true,
+        queryStringArrayFormat: 'brackets',
     });
 }
 </script>
@@ -770,19 +582,19 @@ function submit(): void {
                         </div>
 
                         <div class="flex flex-col gap-1.5">
-                            <Label for="tag_id">
-                                Tag / Classification <span class="font-normal text-muted-foreground">(optional)</span>
+                            <Label for="tag_ids">
+                                Tags / Classifications <span class="font-normal text-muted-foreground">(optional)</span>
                             </Label>
                             <TagCombobox
-                                id="tag_id"
-                                v-model="form.tag_id"
+                                id="tag_ids"
+                                v-model="form.tag_ids"
                                 :tags="availableTags"
                                 :disabled="form.processing"
-                                :invalid="Boolean(form.errors.tag_id || form.errors.tag_name)"
+                                :invalid="Boolean(form.errors.tag_ids)"
                                 @created="handleTagCreated"
                             />
-                            <p v-if="form.errors.tag_id || form.errors.tag_name" class="text-xs text-destructive">
-                                {{ form.errors.tag_id ?? form.errors.tag_name }}
+                            <p v-if="form.errors.tag_ids" class="text-xs text-destructive">
+                                {{ form.errors.tag_ids }}
                             </p>
                         </div>
 
@@ -802,142 +614,59 @@ function submit(): void {
                             </p>
                         </div>
 
-                        <template v-if="inputMode !== 'import'">
-                            <div class="flex flex-col gap-1.5">
-                                <Label for="ai_provider">AI Provider</Label>
-                                <Select :model-value="form.ai_provider" @update:model-value="handleProviderChange">
-                                    <SelectTrigger id="ai_provider" class="w-full">
-                                        <SelectValue placeholder="Choose an AI provider" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectGroup>
-                                            <SelectItem value="ollama">
-                                                <span class="inline-flex items-center gap-2">
-                                                    <Server class="size-3.5" />
-                                                    Ollama (Local)
-                                                </span>
-                                            </SelectItem>
-                                            <SelectItem value="google_ai_studio">
-                                                <span class="inline-flex items-center gap-2">
-                                                    <Cloud class="size-3.5" />
-                                                    Google AI Studio (Gemini)
-                                                </span>
-                                            </SelectItem>
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
-                                <p v-if="form.errors.ai_provider" class="text-xs text-destructive">
-                                    {{ form.errors.ai_provider }}
-                                </p>
-                            </div>
-
-                            <div class="flex flex-col gap-1.5">
-                                <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                                    <Label for="model_name">
-                                        {{ form.ai_provider === 'google_ai_studio' ? 'Gemini Model' : 'Ollama Model' }}
-                                    </Label>
-                                    <Link
-                                        href="/settings"
-                                        class="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-                                    >
+                        <div
+                            class="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/25 px-3.5 py-3 sm:col-span-2"
+                        >
+                            <div class="flex min-w-0 items-start gap-2.5">
+                                <Globe v-if="form.is_public" class="mt-0.5 size-4 shrink-0 text-primary" />
+                                <Lock v-else class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                                <div class="min-w-0">
+                                    <Label for="create_is_public" class="cursor-pointer text-xs font-semibold">
                                         {{
-                                            form.ai_provider === 'google_ai_studio'
-                                                ? 'Configure Google AI Studio'
-                                                : `Configure Ollama (${ollama_base_url})`
+                                            form.is_public
+                                                ? 'Public Deck (Shared with everyone)'
+                                                : 'Private Deck (Only you)'
                                         }}
-                                    </Link>
+                                    </Label>
+                                    <p class="mt-0.5 text-[11px] text-muted-foreground">
+                                        {{
+                                            form.is_public
+                                                ? 'Visible in the Public Library. Anyone can study, quiz, or copy it; only you or an admin can delete it.'
+                                                : 'Tied to your account by default. You can make it public anytime.'
+                                        }}
+                                    </p>
                                 </div>
-
-                                <div
-                                    v-if="loadingModels || isWaitingInitialModels"
-                                    class="flex h-9 items-center gap-2 rounded-md border border-input bg-muted/40 px-3 text-xs text-muted-foreground"
-                                >
-                                    <Loader2 class="size-3.5 animate-spin" />
-                                    Loading available models…
-                                </div>
-
-                                <template v-else-if="form.ai_provider === 'ollama'">
-                                    <Select v-if="ollamaModels.length > 0" v-model="form.model_name">
-                                        <SelectTrigger id="model_name" class="w-full">
-                                            <SelectValue placeholder="Select an Ollama model" />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectGroup>
-                                                <SelectItem
-                                                    v-for="m in ollamaModelOptions"
-                                                    :key="m.name"
-                                                    :value="m.name"
-                                                >
-                                                    {{ m.name }}
-                                                </SelectItem>
-                                            </SelectGroup>
-                                        </SelectContent>
-                                    </Select>
-                                    <div v-else class="flex flex-col gap-1.5">
-                                        <Input id="model_name" v-model="form.model_name" type="text" />
-                                        <p
-                                            v-if="providerModelError && form.ai_provider === 'ollama'"
-                                            class="text-xs text-destructive"
-                                        >
-                                            {{ providerModelError }}
-                                        </p>
-                                        <p v-else class="text-xs text-warning">
-                                            Could not fetch models from {{ ollama_base_url }}. Ensure Ollama is running
-                                            before generation begins.
-                                        </p>
-                                    </div>
-                                </template>
-
-                                <template v-else>
-                                    <Select v-if="googleModels.length > 0" v-model="form.model_name">
-                                        <SelectTrigger id="model_name" class="w-full">
-                                            <SelectValue placeholder="Select a Gemini model" />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectGroup>
-                                                <SelectItem
-                                                    v-for="m in googleModelOptions"
-                                                    :key="m.name"
-                                                    :value="m.name"
-                                                >
-                                                    {{ m.display_name }}
-                                                    <span
-                                                        v-if="m.display_name !== m.name"
-                                                        class="text-muted-foreground"
-                                                    >
-                                                        ({{ m.name }})
-                                                    </span>
-                                                </SelectItem>
-                                            </SelectGroup>
-                                        </SelectContent>
-                                    </Select>
-                                    <div v-else class="flex flex-col gap-1.5">
-                                        <Input
-                                            id="model_name"
-                                            v-model="form.model_name"
-                                            type="text"
-                                            placeholder="gemini-2.5-flash"
-                                        />
-                                        <p
-                                            v-if="providerModelError && form.ai_provider === 'google_ai_studio'"
-                                            class="text-xs text-destructive"
-                                        >
-                                            {{ providerModelError }}
-                                        </p>
-                                        <p v-else-if="!google_ai_configured" class="text-xs text-warning">
-                                            No Google AI Studio API key configured yet.
-                                            <Link href="/settings" class="underline hover:text-foreground">
-                                                Add your key in Settings
-                                            </Link>
-                                            before generating.
-                                        </p>
-                                    </div>
-                                </template>
-
-                                <p v-if="form.errors.model_name" class="text-xs text-destructive">
-                                    {{ form.errors.model_name }}
-                                </p>
                             </div>
+                            <Switch
+                                id="create_is_public"
+                                :model-value="form.is_public"
+                                aria-label="Make deck public"
+                                @update:model-value="form.is_public = Boolean($event)"
+                            />
+                        </div>
+
+                        <template v-if="inputMode !== 'import'">
+                            <Alert
+                                v-if="!props.ai_configured || aiConfigurationError"
+                                variant="destructive"
+                                class="sm:col-span-2"
+                            >
+                                <AlertCircle class="size-4" />
+                                <AlertTitle>AI generation unavailable</AlertTitle>
+                                <AlertDescription>
+                                    {{
+                                        aiConfigurationError ??
+                                        'AI generation is not configured yet. Please contact an administrator.'
+                                    }}
+                                    <Link
+                                        v-if="isAdmin"
+                                        href="/admin/ai-settings"
+                                        class="ml-1 font-medium underline underline-offset-4 hover:text-foreground"
+                                    >
+                                        Configure AI Settings
+                                    </Link>
+                                </AlertDescription>
+                            </Alert>
 
                             <div class="flex flex-col gap-1.5 sm:col-span-2">
                                 <Label>What to Generate</Label>
@@ -979,6 +708,98 @@ function submit(): void {
                                     {{ form.errors.generation_mode }}
                                 </p>
                             </div>
+
+                            <!-- Generation Controls -->
+                            <div
+                                class="flex flex-col gap-3.5 rounded-lg border border-border bg-muted/25 p-3.5 sm:col-span-2"
+                            >
+                                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <div class="flex flex-col gap-1.5">
+                                        <Label class="text-xs">Difficulty Level</Label>
+                                        <div class="grid grid-cols-3 gap-1.5">
+                                            <Button
+                                                v-for="opt in difficultyOptions"
+                                                :key="opt.value"
+                                                type="button"
+                                                size="xs"
+                                                :variant="form.difficulty === opt.value ? 'default' : 'outline'"
+                                                :title="opt.hint"
+                                                @click="form.difficulty = opt.value"
+                                            >
+                                                {{ opt.label }}
+                                            </Button>
+                                        </div>
+                                        <p class="text-[11px] text-muted-foreground">
+                                            {{ difficultyOptions.find((o) => o.value === form.difficulty)?.hint }}
+                                        </p>
+                                    </div>
+
+                                    <div class="flex flex-col gap-1.5">
+                                        <Label class="text-xs">Coverage Density</Label>
+                                        <div class="grid grid-cols-3 gap-1.5">
+                                            <Button
+                                                v-for="opt in densityOptions"
+                                                :key="opt.value"
+                                                type="button"
+                                                size="xs"
+                                                :variant="form.density === opt.value ? 'default' : 'outline'"
+                                                :title="opt.hint"
+                                                @click="form.density = opt.value"
+                                            >
+                                                {{ opt.label }}
+                                            </Button>
+                                        </div>
+                                        <p class="text-[11px] text-muted-foreground">
+                                            {{ densityOptions.find((o) => o.value === form.density)?.hint }}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <div class="flex flex-col gap-1.5">
+                                        <Label for="output_language" class="text-xs">Output Language</Label>
+                                        <div class="flex flex-wrap gap-1">
+                                            <button
+                                                v-for="preset in languagePresets"
+                                                :key="preset.label"
+                                                type="button"
+                                                class="rounded-md border px-2 py-0.5 text-[11px] font-medium transition"
+                                                :class="
+                                                    form.output_language === preset.value
+                                                        ? 'border-primary bg-primary text-primary-foreground'
+                                                        : 'border-border bg-card text-muted-foreground hover:text-foreground'
+                                                "
+                                                @click="form.output_language = preset.value"
+                                            >
+                                                {{ preset.label }}
+                                            </button>
+                                        </div>
+                                        <Input
+                                            id="output_language"
+                                            v-model="form.output_language"
+                                            type="text"
+                                            maxlength="60"
+                                            placeholder="Or type a custom language (e.g., Cebuano, Japanese)"
+                                            class="h-8 text-xs"
+                                        />
+                                    </div>
+
+                                    <div class="flex flex-col gap-1.5">
+                                        <Label for="custom_instructions" class="text-xs">
+                                            Custom Focus Instructions
+                                            <span class="font-normal text-muted-foreground">(optional)</span>
+                                        </Label>
+                                        <Textarea
+                                            id="custom_instructions"
+                                            v-model="form.custom_instructions"
+                                            rows="2"
+                                            maxlength="500"
+                                            placeholder="e.g., Emphasize clinical scenarios, formulas, and common exam traps"
+                                            class="text-xs"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
                         </template>
                     </div>
 
@@ -1010,7 +831,7 @@ function submit(): void {
                                 class="gap-1 px-1.5 text-xs sm:gap-1.5 sm:px-2.5 sm:text-sm [&_svg]:hidden min-[400px]:[&_svg]:inline-block"
                             >
                                 <FileJson />
-                                <span class="truncate">Import JSON</span>
+                                <span class="truncate">Import Cards</span>
                             </TabsTrigger>
                         </TabsList>
 
@@ -1079,17 +900,6 @@ function submit(): void {
                         </TabsContent>
 
                         <TabsContent value="photos" class="mt-4 flex flex-col gap-3">
-                            <Alert v-if="form.ai_provider === 'ollama'" class="border-accent-border bg-accent-tint/40">
-                                <AlertCircle class="size-4 text-primary" />
-                                <AlertDescription class="text-xs text-muted-foreground">
-                                    Photo decks require a vision-capable Ollama model (such as
-                                    <code class="font-mono text-foreground">gemma3</code>,
-                                    <code class="font-mono text-foreground">qwen2.5vl</code>, or
-                                    <code class="font-mono text-foreground">llama3.2-vision</code>), or switch to Google
-                                    AI Studio (Gemini).
-                                </AlertDescription>
-                            </Alert>
-
                             <div
                                 class="la-trigger flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-5 text-center transition-all duration-200 sm:p-8"
                                 :class="
@@ -1245,13 +1055,13 @@ function submit(): void {
                         <TabsContent value="import" class="mt-4 flex flex-col gap-4">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                                 <p class="text-xs text-muted-foreground">
-                                    Accepts a GabayAI export file (<code>cards</code> and/or
-                                    <code>quiz_questions</code>) or a JSON array.
+                                    Accepts GabayAI JSON (<code>cards</code> / <code>quiz_questions</code>), CSV, TSV,
+                                    or Anki tab-separated files.
                                 </p>
                                 <Tabs :model-value="jsonInputMode" @update:model-value="handleJsonInputModeChange">
                                     <TabsList class="h-8">
                                         <TabsTrigger value="file" class="text-xs">Upload File</TabsTrigger>
-                                        <TabsTrigger value="paste" class="text-xs">Paste JSON</TabsTrigger>
+                                        <TabsTrigger value="paste" class="text-xs">Paste Text / JSON</TabsTrigger>
                                     </TabsList>
                                 </Tabs>
                             </div>
@@ -1276,7 +1086,7 @@ function submit(): void {
                                         {{
                                             form.cards_file
                                                 ? form.cards_file.name
-                                                : 'Drag & drop a .json flashcards or quiz file here'
+                                                : 'Drag & drop a .json, .csv, .tsv, or Anki .txt file here'
                                         }}
                                     </p>
                                     <p class="mt-1 text-xs text-muted-foreground">
@@ -1285,10 +1095,10 @@ function submit(): void {
                                     <label
                                         class="mt-4 inline-flex cursor-pointer items-center rounded-md border border-border bg-card px-4 py-2 text-xs font-medium text-foreground shadow-2xs transition hover:bg-accent"
                                     >
-                                        Browse JSON File
+                                        Browse Import File
                                         <input
                                             type="file"
-                                            accept=".json,application/json"
+                                            accept=".json,.csv,.tsv,.txt,application/json,text/csv,text/tab-separated-values"
                                             class="sr-only"
                                             @change="handleJsonFileSelect"
                                         />
@@ -1303,17 +1113,31 @@ function submit(): void {
                             </div>
 
                             <div v-else class="flex flex-col gap-1.5">
-                                <Label for="cards_json">Cards / Quiz JSON</Label>
+                                <Label for="cards_json">Cards / Quiz JSON, CSV, or Anki TSV</Label>
                                 <Textarea
                                     id="cards_json"
                                     v-model="form.cards_json"
                                     rows="11"
-                                    :aria-invalid="Boolean(form.errors.cards_json)"
-                                    placeholder='{"cards":[{"front":"What is virtual memory?","back":"An abstraction separating logical memory from physical RAM."}],"quiz_questions":[{"question":"Which unit triggers a page fault?","options":["MMU","ALU","DMA","NIC"],"correct_index":0,"rationale":"The MMU detects unmapped virtual addresses."}]}'
+                                    :aria-invalid="
+                                        Boolean(
+                                            form.errors.cards_json ||
+                                            (form.errors as Record<string, string | undefined>).cards_text,
+                                        )
+                                    "
+                                    placeholder="Paste JSON, CSV (front,back,hint), or Anki tab-separated lines…"
                                     class="font-mono text-xs"
                                 />
-                                <p v-if="form.errors.cards_json" class="text-xs text-destructive">
-                                    {{ form.errors.cards_json }}
+                                <p
+                                    v-if="
+                                        form.errors.cards_json ||
+                                        (form.errors as Record<string, string | undefined>).cards_text
+                                    "
+                                    class="text-xs text-destructive"
+                                >
+                                    {{
+                                        form.errors.cards_json ??
+                                        (form.errors as Record<string, string | undefined>).cards_text
+                                    }}
                                 </p>
                             </div>
                         </TabsContent>

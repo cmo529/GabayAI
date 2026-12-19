@@ -1,56 +1,64 @@
 <script setup lang="ts">
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import {
+    AlertTriangle,
     Check,
     CheckCircle2,
-    Cloud,
+    Download,
     Eye,
     EyeOff,
-    KeyRound,
-    Layers,
     Loader2,
+    Lock,
+    LogOut,
     Monitor,
     Moon,
     Palette,
-    RefreshCw,
-    Server,
+    Shield,
+    Smartphone,
     Sparkles,
     Sun,
     Trash2,
+    User,
+    Volume2,
+    VolumeX,
     XCircle,
 } from '@/components/icons';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Switch } from '@/components/ui/switch';
+import { useQuizSounds } from '@/composables/useQuizSounds';
 import { type ThemeMode, useTheme } from '@/composables/useTheme';
-import { useToast } from '@/composables/useToast';
-import { extractResponseErrorMessage, parseUnknownErrorMessage } from '@/lib/apiErrors';
-import { readXsrfToken } from '@/lib/csrf';
-import type { AiProvider, GoogleAiModel, OllamaModel, ProviderProbeStatus, TokenCacheStats } from '@/types/gabay';
-
-const props = defineProps<{
-    ai_provider: AiProvider;
-    ollama_base_url: string;
-    default_model: string;
-    google_ai_default_model: string;
-    has_saved_google_api_key: boolean;
-    has_env_google_api_key: boolean;
-    google_api_key_preview: string | null;
-    token_cache_stats: TokenCacheStats;
-    provider_status?: ProviderProbeStatus;
-}>();
-
-const OLLAMA_URL_PLACEHOLDER = 'http://localhost:11434';
+import { clearOfflineReviews } from '@/lib/offlineReviewQueue';
+import { type PwaStatusInfo, clearOfflineStudyCaches, getPwaStatus } from '@/lib/pwa';
+import type { QuizSoundVolume } from '@/lib/quizAudio';
+import type { AuthUser, SchedulerAlgorithm } from '@/types/gabay';
 
 const { theme, themeMode, colorTheme, colorThemes, setThemeMode, setColorTheme } = useTheme();
-const { notifyApiError } = useToast();
+const { soundEnabled, soundVolume, volumeOptions, setSoundEnabled, setSoundVolume, previewCue } = useQuizSounds();
+
+function handleSoundToggle(next: boolean): void {
+    setSoundEnabled(next);
+}
+
+function selectSoundVolume(volume: QuizSoundVolume): void {
+    setSoundVolume(volume);
+    if (soundEnabled.value) {
+        previewCue('correct');
+    }
+}
 
 const themeModeOptions: Array<{
     value: ThemeMode;
@@ -62,354 +70,111 @@ const themeModeOptions: Array<{
     { value: 'system', label: 'System', icon: Monitor },
 ];
 
-const activeTab = ref<AiProvider>(props.ai_provider);
-const showApiKey = ref(false);
+const page = usePage<{
+    auth?: { user: AuthUser | null };
+}>();
+const authUser = computed(() => page.props.auth?.user ?? null);
 
-const form = useForm<{
-    ai_provider: AiProvider;
-    ollama_base_url: string;
-    default_model: string;
-    google_ai_default_model: string;
-    google_ai_api_key: string;
-    clear_google_api_key: boolean;
+const profileForm = useForm({
+    name: authUser.value?.name ?? '',
+    email: authUser.value?.email ?? '',
+});
+
+const studyPrefsForm = useForm<{
+    scheduler: SchedulerAlgorithm;
+    daily_new_limit: string;
+    daily_review_limit: string;
 }>({
-    ai_provider: props.ai_provider,
-    ollama_base_url: props.ollama_base_url,
-    default_model: props.default_model,
-    google_ai_default_model: props.google_ai_default_model,
-    google_ai_api_key: '',
-    clear_google_api_key: false,
+    scheduler: authUser.value?.scheduler ?? 'sm2',
+    daily_new_limit: authUser.value?.daily_new_limit != null ? String(authUser.value.daily_new_limit) : '',
+    daily_review_limit: authUser.value?.daily_review_limit != null ? String(authUser.value.daily_review_limit) : '',
 });
 
-const ollamaChecked = ref(props.provider_status?.ollama_checked ?? false);
-const isOllamaConnected = ref(props.provider_status?.connected ?? false);
-const installedModels = ref<OllamaModel[]>(props.provider_status?.models ?? []);
-const ollamaError = ref<string | null>(props.provider_status?.connection_error ?? null);
-const testingOllama = ref(false);
-
-const googleChecked = ref(props.provider_status?.google_checked ?? false);
-const isGoogleConnected = ref(props.provider_status?.google_connected ?? false);
-const googleModels = ref<GoogleAiModel[]>(props.provider_status?.google_models ?? []);
-const googleError = ref<string | null>(props.provider_status?.google_connection_error ?? null);
-const testingGoogle = ref(false);
-const clearingCache = ref(false);
-
-let hasManualOllamaProbe = false;
-let hasManualGoogleProbe = false;
-let ollamaAbortController: AbortController | null = null;
-let googleAbortController: AbortController | null = null;
-let lastNotifiedStatusRef: unknown = null;
-
-const probingInitialOllama = computed(() => props.provider_status === undefined && props.ai_provider === 'ollama');
-const probingInitialGoogle = computed(
-    () => props.provider_status === undefined && props.ai_provider === 'google_ai_studio',
-);
-
-const hasEffectiveGoogleKey = computed(
-    () =>
-        Boolean(form.google_ai_api_key.trim()) ||
-        (props.has_saved_google_api_key && !form.clear_google_api_key) ||
-        props.has_env_google_api_key,
-);
-
-watch(
-    () => props.provider_status,
-    (status) => {
-        if (!status) return;
-        const shouldNotify = status !== lastNotifiedStatusRef;
-        lastNotifiedStatusRef = status;
-
-        if (!hasManualOllamaProbe && status.ollama_checked) {
-            ollamaChecked.value = true;
-            isOllamaConnected.value = status.connected;
-            installedModels.value = Array.isArray(status.models) ? status.models : [];
-            ollamaError.value = status.connection_error;
-            if (shouldNotify && !status.connected && status.connection_error) {
-                notifyApiError(status.connection_error, {
-                    fallbackTitle: 'Ollama connection error',
-                    key: 'settings-ollama-probe',
-                });
-            }
-        }
-        if (!hasManualGoogleProbe && status.google_checked) {
-            googleChecked.value = true;
-            isGoogleConnected.value = status.google_connected;
-            googleModels.value = Array.isArray(status.google_models) ? status.google_models : [];
-            googleError.value = status.google_connection_error;
-            if (
-                shouldNotify &&
-                !status.google_connected &&
-                status.google_connection_error &&
-                hasEffectiveGoogleKey.value
-            ) {
-                notifyApiError(status.google_connection_error, {
-                    fallbackTitle: 'Google AI Studio error',
-                    key: 'settings-google-probe',
-                });
-            }
-        }
-    },
-    { immediate: true },
-);
-
-const ollamaModelOptions = computed(() => {
-    const names = installedModels.value.map((model) => model.name);
-    if (form.default_model.trim() && !names.includes(form.default_model.trim())) {
-        return [{ name: form.default_model.trim(), size: 0, modified_at: '' }, ...installedModels.value];
+watch(authUser, (nextUser) => {
+    if (!nextUser) return;
+    if (!profileForm.isDirty) {
+        profileForm.name = nextUser.name;
+        profileForm.email = nextUser.email;
     }
-    return installedModels.value;
+    if (!studyPrefsForm.isDirty) {
+        studyPrefsForm.scheduler = nextUser.scheduler ?? 'sm2';
+        studyPrefsForm.daily_new_limit = nextUser.daily_new_limit != null ? String(nextUser.daily_new_limit) : '';
+        studyPrefsForm.daily_review_limit =
+            nextUser.daily_review_limit != null ? String(nextUser.daily_review_limit) : '';
+    }
 });
 
-const googleModelOptions = computed(() => {
-    const names = googleModels.value.map((model) => model.name);
-    if (form.google_ai_default_model.trim() && !names.includes(form.google_ai_default_model.trim())) {
-        return [
-            {
-                name: form.google_ai_default_model.trim(),
-                display_name: form.google_ai_default_model.trim(),
-                description: '',
-                input_token_limit: 0,
-                output_token_limit: 0,
-            },
-            ...googleModels.value,
-        ];
-    }
-    return googleModels.value;
+function saveStudyPreferences(): void {
+    studyPrefsForm
+        .transform((data) => ({
+            scheduler: data.scheduler,
+            daily_new_limit: data.daily_new_limit.trim() ? Number(data.daily_new_limit) : null,
+            daily_review_limit: data.daily_review_limit.trim() ? Number(data.daily_review_limit) : null,
+        }))
+        .put('/settings/study-preferences', {
+            preserveScroll: true,
+        });
+}
+
+const showPasswordFields = ref(false);
+const passwordForm = useForm({
+    current_password: '',
+    password: '',
+    password_confirmation: '',
 });
 
-function selectDefaultProvider(provider: AiProvider): void {
-    form.ai_provider = provider;
-    activeTab.value = provider;
-    maybeProbeProvider(provider);
+function saveProfile(): void {
+    profileForm.put('/settings/profile', {
+        preserveScroll: true,
+    });
 }
 
-function handleTabChange(value: string | number): void {
-    const provider = String(value) as AiProvider;
-    activeTab.value = provider;
-    maybeProbeProvider(provider);
-}
-
-function maybeProbeProvider(provider: AiProvider): void {
-    if (provider === 'ollama' && !ollamaChecked.value && !testingOllama.value && !probingInitialOllama.value) {
-        void testOllamaConnection();
-    } else if (
-        provider === 'google_ai_studio' &&
-        !googleChecked.value &&
-        !testingGoogle.value &&
-        !probingInitialGoogle.value
-    ) {
-        if (hasEffectiveGoogleKey.value) {
-            void testGoogleConnection();
-        }
-    }
-}
-
-async function testOllamaConnection(): Promise<void> {
-    hasManualOllamaProbe = true;
-    ollamaAbortController?.abort();
-    const controller = new AbortController();
-    ollamaAbortController = controller;
-    testingOllama.value = true;
-    ollamaError.value = null;
-
-    try {
-        const params = new URLSearchParams({ base_url: form.ollama_base_url });
-        const response = await fetch(`/settings/ollama-models?${params.toString()}`, {
-            headers: { Accept: 'application/json' },
-            signal: controller.signal,
-        });
-
-        if (!response.ok) {
-            ollamaChecked.value = true;
-            isOllamaConnected.value = false;
-            installedModels.value = [];
-            ollamaError.value = await extractResponseErrorMessage(
-                response,
-                'Failed to query the local Ollama health endpoint.',
-            );
-            notifyApiError(ollamaError.value, {
-                fallbackTitle: 'Ollama connection error',
-                key: 'settings-ollama-probe',
-            });
-            return;
-        }
-
-        const payload = (await response.json()) as {
-            connected: boolean;
-            models?: OllamaModel[];
-            error: string | null;
-        };
-        if (controller.signal.aborted) {
-            return;
-        }
-
-        const models = Array.isArray(payload.models) ? payload.models : [];
-        ollamaChecked.value = true;
-        isOllamaConnected.value = payload.connected;
-        installedModels.value = models;
-        ollamaError.value = payload.error;
-
-        if (!payload.connected && payload.error) {
-            notifyApiError(payload.error, {
-                fallbackTitle: 'Ollama connection error',
-                key: 'settings-ollama-probe',
-            });
-        } else if (payload.connected && models.length > 0 && !models.some((m) => m.name === form.default_model)) {
-            form.default_model = models[0].name;
-        }
-    } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-            return;
-        }
-        ollamaChecked.value = true;
-        isOllamaConnected.value = false;
-        ollamaError.value = parseUnknownErrorMessage(err, 'Failed to query the local Ollama health endpoint.');
-        notifyApiError(ollamaError.value, {
-            fallbackTitle: 'Ollama connection error',
-            key: 'settings-ollama-probe',
-        });
-    } finally {
-        if (ollamaAbortController === controller) {
-            ollamaAbortController = null;
-            testingOllama.value = false;
-        }
-    }
-}
-
-async function testGoogleConnection(): Promise<void> {
-    hasManualGoogleProbe = true;
-    googleAbortController?.abort();
-    const controller = new AbortController();
-    googleAbortController = controller;
-    testingGoogle.value = true;
-    googleError.value = null;
-
-    try {
-        const response = await fetch('/settings/google-ai-models', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                'X-XSRF-TOKEN': readXsrfToken(),
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
-                api_key: form.google_ai_api_key.trim() || null,
-            }),
-        });
-
-        if (!response.ok) {
-            googleChecked.value = true;
-            isGoogleConnected.value = false;
-            googleModels.value = [];
-            googleError.value = await extractResponseErrorMessage(
-                response,
-                'Failed to query the Google AI Studio health endpoint.',
-            );
-            notifyApiError(googleError.value, {
-                fallbackTitle: 'Google AI Studio error',
-                key: 'settings-google-probe',
-            });
-            return;
-        }
-
-        const payload = (await response.json()) as {
-            connected: boolean;
-            models?: GoogleAiModel[];
-            error: string | null;
-        };
-        if (controller.signal.aborted) {
-            return;
-        }
-
-        const models = Array.isArray(payload.models) ? payload.models : [];
-        googleChecked.value = true;
-        isGoogleConnected.value = payload.connected;
-        googleModels.value = models;
-        googleError.value = payload.error;
-
-        if (!payload.connected && payload.error) {
-            notifyApiError(payload.error, {
-                fallbackTitle: 'Google AI Studio error',
-                key: 'settings-google-probe',
-            });
-        } else if (
-            payload.connected &&
-            models.length > 0 &&
-            !models.some((m) => m.name === form.google_ai_default_model)
-        ) {
-            const preferred =
-                models.find((m) => m.name === 'gemini-2.5-flash') ??
-                models.find((m) => m.name.includes('flash')) ??
-                models[0];
-            form.google_ai_default_model = preferred.name;
-        }
-    } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-            return;
-        }
-        googleChecked.value = true;
-        isGoogleConnected.value = false;
-        googleError.value = parseUnknownErrorMessage(err, 'Failed to query the Google AI Studio health endpoint.');
-        notifyApiError(googleError.value, {
-            fallbackTitle: 'Google AI Studio error',
-            key: 'settings-google-probe',
-        });
-    } finally {
-        if (googleAbortController === controller) {
-            googleAbortController = null;
-            testingGoogle.value = false;
-        }
-    }
-}
-
-onBeforeUnmount(() => {
-    ollamaAbortController?.abort();
-    ollamaAbortController = null;
-    googleAbortController?.abort();
-    googleAbortController = null;
-});
-
-function handleApiKeyInput(): void {
-    if (form.google_ai_api_key.trim().length > 0) {
-        form.clear_google_api_key = false;
-    }
-}
-
-function markClearSavedKey(): void {
-    form.google_ai_api_key = '';
-    form.clear_google_api_key = true;
-}
-
-function formatGigabytes(bytes: number): string {
-    if (!bytes) return '';
-    return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
-const totalCachedEntries = computed(
-    () => props.token_cache_stats.explanation_entries + props.token_cache_stats.chunk_entries,
-);
-const totalCacheHits = computed(() => props.token_cache_stats.explanation_hits + props.token_cache_stats.chunk_hits);
-
-function saveSettings(): void {
-    form.put('/settings', {
+function savePassword(): void {
+    passwordForm.put('/settings/password', {
         preserveScroll: true,
         onSuccess: () => {
-            form.google_ai_api_key = '';
-            form.clear_google_api_key = false;
-            showApiKey.value = false;
+            passwordForm.reset();
+            showPasswordFields.value = false;
+        },
+        onError: () => {
+            passwordForm.reset('current_password', 'password', 'password_confirmation');
         },
     });
 }
 
-function clearAiCache(): void {
-    if (clearingCache.value || totalCachedEntries.value === 0) return;
+function signOut(): void {
+    void clearOfflineStudyCaches();
+    void clearOfflineReviews();
+    router.post('/logout');
+}
 
-    clearingCache.value = true;
-    router.delete('/settings/ai-cache', {
-        preserveScroll: true,
-        onFinish: () => {
-            clearingCache.value = false;
+const pwaStatus = ref<PwaStatusInfo>({ availability: 'unsupported', isStandalone: false, origin: '' });
+onMounted(() => {
+    pwaStatus.value = getPwaStatus();
+});
+
+const deleteDialogOpen = ref(false);
+const deleteAccountForm = useForm({
+    current_password: '',
+});
+
+function handleDeleteDialogChange(open: boolean): void {
+    if (!open && deleteAccountForm.processing) return;
+    deleteDialogOpen.value = open;
+    if (!open) {
+        deleteAccountForm.reset();
+        deleteAccountForm.clearErrors();
+    }
+}
+
+function submitDeleteAccount(): void {
+    deleteAccountForm.delete('/settings/account', {
+        onSuccess: () => {
+            void clearOfflineStudyCaches();
+            void clearOfflineReviews();
+        },
+        onError: () => {
+            deleteAccountForm.reset('current_password');
         },
     });
 }
@@ -421,10 +186,257 @@ function clearAiCache(): void {
         <div>
             <h1 class="text-2xl font-bold tracking-tight text-foreground">Settings</h1>
             <p class="mt-0.5 text-sm text-muted-foreground">
-                Customize your workspace theme and configure local Ollama or Google AI Studio for flashcard and quiz
-                generation.
+                Manage your account, workspace theme, and quiz sound cues.
             </p>
         </div>
+
+        <!-- Account & Security Section -->
+        <Card v-if="authUser" class="gap-5 py-6 shadow-xs">
+            <CardHeader class="px-4 pb-0 sm:px-6">
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div>
+                        <CardTitle class="flex items-center gap-2 text-base">
+                            <User class="size-4 text-primary" />
+                            Account &amp; Security
+                        </CardTitle>
+                        <CardDescription class="mt-1 text-xs">
+                            Update your profile details, change your password, or sign out of this session.
+                        </CardDescription>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <Badge :variant="authUser.role === 'admin' ? 'tint' : 'secondary'" class="capitalize">
+                            <Shield v-if="authUser.role === 'admin'" class="size-3" />
+                            {{ authUser.role }}
+                        </Badge>
+                        <Button type="button" variant="outline" size="xs" @click="signOut">
+                            <LogOut />
+                            Sign out
+                        </Button>
+                    </div>
+                </div>
+            </CardHeader>
+
+            <CardContent class="flex flex-col gap-6 px-4 sm:px-6">
+                <form class="flex flex-col gap-4" @submit.prevent="saveProfile">
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div class="flex flex-col gap-1.5">
+                            <Label for="profile_name">Display Name</Label>
+                            <Input
+                                id="profile_name"
+                                v-model="profileForm.name"
+                                type="text"
+                                required
+                                maxlength="120"
+                                :aria-invalid="Boolean(profileForm.errors.name)"
+                            />
+                            <p v-if="profileForm.errors.name" class="text-xs text-destructive">
+                                {{ profileForm.errors.name }}
+                            </p>
+                        </div>
+
+                        <div class="flex flex-col gap-1.5">
+                            <Label for="profile_email">Email</Label>
+                            <Input
+                                id="profile_email"
+                                v-model="profileForm.email"
+                                type="email"
+                                required
+                                maxlength="255"
+                                :aria-invalid="Boolean(profileForm.errors.email)"
+                            />
+                            <p v-if="profileForm.errors.email" class="text-xs text-destructive">
+                                {{ profileForm.errors.email }}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end">
+                        <Button type="submit" size="sm" :disabled="profileForm.processing">
+                            <Loader2 v-if="profileForm.processing" class="animate-spin" />
+                            {{ profileForm.processing ? 'Saving…' : 'Save Profile' }}
+                        </Button>
+                    </div>
+                </form>
+
+                <div class="border-t border-border pt-5">
+                    <div class="mb-3 flex items-center justify-between gap-2">
+                        <div>
+                            <h3 class="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                                <Lock class="size-3.5 text-muted-foreground" />
+                                Change Password
+                            </h3>
+                            <p class="text-xs text-muted-foreground">
+                                Updating your password automatically signs out all other active sessions.
+                            </p>
+                        </div>
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            @click="showPasswordFields = !showPasswordFields"
+                        >
+                            <EyeOff v-if="showPasswordFields" />
+                            <Eye v-else />
+                            {{ showPasswordFields ? 'Hide' : 'Show' }}
+                        </Button>
+                    </div>
+
+                    <form class="flex flex-col gap-4" @submit.prevent="savePassword">
+                        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                            <div class="flex flex-col gap-1.5">
+                                <Label for="current_password">Current Password</Label>
+                                <Input
+                                    id="current_password"
+                                    v-model="passwordForm.current_password"
+                                    :type="showPasswordFields ? 'text' : 'password'"
+                                    required
+                                    autocomplete="current-password"
+                                    :aria-invalid="Boolean(passwordForm.errors.current_password)"
+                                />
+                                <p v-if="passwordForm.errors.current_password" class="text-xs text-destructive">
+                                    {{ passwordForm.errors.current_password }}
+                                </p>
+                            </div>
+
+                            <div class="flex flex-col gap-1.5">
+                                <Label for="new_password">New Password</Label>
+                                <Input
+                                    id="new_password"
+                                    v-model="passwordForm.password"
+                                    :type="showPasswordFields ? 'text' : 'password'"
+                                    required
+                                    autocomplete="new-password"
+                                    :aria-invalid="Boolean(passwordForm.errors.password)"
+                                />
+                                <p v-if="passwordForm.errors.password" class="text-xs text-destructive">
+                                    {{ passwordForm.errors.password }}
+                                </p>
+                            </div>
+
+                            <div class="flex flex-col gap-1.5">
+                                <Label for="new_password_confirmation">Confirm Password</Label>
+                                <Input
+                                    id="new_password_confirmation"
+                                    v-model="passwordForm.password_confirmation"
+                                    :type="showPasswordFields ? 'text' : 'password'"
+                                    required
+                                    autocomplete="new-password"
+                                    :aria-invalid="Boolean(passwordForm.errors.password_confirmation)"
+                                />
+                                <p v-if="passwordForm.errors.password_confirmation" class="text-xs text-destructive">
+                                    {{ passwordForm.errors.password_confirmation }}
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="flex justify-end">
+                            <Button type="submit" variant="outline" size="sm" :disabled="passwordForm.processing">
+                                <Loader2 v-if="passwordForm.processing" class="animate-spin" />
+                                {{ passwordForm.processing ? 'Updating…' : 'Update Password' }}
+                            </Button>
+                        </div>
+                    </form>
+                </div>
+            </CardContent>
+        </Card>
+
+        <!-- Spaced Repetition & Daily Limits Section -->
+        <Card v-if="authUser" class="gap-5 py-6 shadow-xs">
+            <CardHeader class="px-4 pb-0 sm:px-6">
+                <CardTitle class="flex items-center gap-2 text-base">
+                    <Sparkles class="size-4 text-primary" />
+                    Spaced Repetition &amp; Daily Limits
+                </CardTitle>
+                <CardDescription class="mt-1 text-xs">
+                    Choose your scheduling algorithm and optionally cap new cards or total reviews shown per day.
+                </CardDescription>
+            </CardHeader>
+
+            <CardContent class="px-4 sm:px-6">
+                <form class="flex flex-col gap-5" @submit.prevent="saveStudyPreferences">
+                    <div class="flex flex-col gap-2">
+                        <Label>Scheduling Algorithm</Label>
+                        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <button
+                                v-for="option in [
+                                    {
+                                        value: 'sm2',
+                                        title: 'SM-2 (Default)',
+                                        description: 'Classic ease-factor intervals (1d → 6d → ×EF).',
+                                    },
+                                    {
+                                        value: 'fsrs',
+                                        title: 'FSRS-4.5 (Adaptive)',
+                                        description:
+                                            'Modern memory stability & difficulty modeling targeting 90% recall.',
+                                    },
+                                ] as const"
+                                :key="option.value"
+                                type="button"
+                                class="flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-all duration-150"
+                                :class="
+                                    studyPrefsForm.scheduler === option.value
+                                        ? 'border-primary bg-accent-tint/45 shadow-xs'
+                                        : 'border-border bg-card hover:border-foreground/50'
+                                "
+                                @click="studyPrefsForm.scheduler = option.value"
+                            >
+                                <span class="text-sm font-semibold text-foreground">{{ option.title }}</span>
+                                <span class="text-xs text-muted-foreground">{{ option.description }}</span>
+                            </button>
+                        </div>
+                        <p v-if="studyPrefsForm.errors.scheduler" class="text-xs text-destructive">
+                            {{ studyPrefsForm.errors.scheduler }}
+                        </p>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div class="flex flex-col gap-1.5">
+                            <Label for="daily_new_limit">Daily New Cards Limit</Label>
+                            <Input
+                                id="daily_new_limit"
+                                v-model="studyPrefsForm.daily_new_limit"
+                                type="number"
+                                min="1"
+                                max="500"
+                                placeholder="Unlimited (blank)"
+                                :aria-invalid="Boolean(studyPrefsForm.errors.daily_new_limit)"
+                            />
+                            <p class="text-[11px] text-muted-foreground">
+                                1–500 unreviewed cards per day, or leave blank.
+                            </p>
+                            <p v-if="studyPrefsForm.errors.daily_new_limit" class="text-xs text-destructive">
+                                {{ studyPrefsForm.errors.daily_new_limit }}
+                            </p>
+                        </div>
+
+                        <div class="flex flex-col gap-1.5">
+                            <Label for="daily_review_limit">Daily Review Limit</Label>
+                            <Input
+                                id="daily_review_limit"
+                                v-model="studyPrefsForm.daily_review_limit"
+                                type="number"
+                                min="1"
+                                max="2000"
+                                placeholder="Unlimited (blank)"
+                                :aria-invalid="Boolean(studyPrefsForm.errors.daily_review_limit)"
+                            />
+                            <p class="text-[11px] text-muted-foreground">1–2000 reviews per day, or leave blank.</p>
+                            <p v-if="studyPrefsForm.errors.daily_review_limit" class="text-xs text-destructive">
+                                {{ studyPrefsForm.errors.daily_review_limit }}
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex justify-end">
+                        <Button type="submit" size="sm" :disabled="studyPrefsForm.processing">
+                            <Loader2 v-if="studyPrefsForm.processing" class="animate-spin" />
+                            {{ studyPrefsForm.processing ? 'Saving…' : 'Save Study Preferences' }}
+                        </Button>
+                    </div>
+                </form>
+            </CardContent>
+        </Card>
 
         <!-- Appearance & Color Theme Section -->
         <Card class="gap-5 py-6 shadow-xs">
@@ -538,505 +550,242 @@ function clearAiCache(): void {
             </CardContent>
         </Card>
 
-        <form class="flex flex-col gap-5" @submit.prevent="saveSettings">
-            <div class="flex flex-col gap-0.5">
-                <h2 class="text-lg font-semibold tracking-tight text-foreground">AI provider</h2>
-                <p class="text-xs text-muted-foreground">
-                    Select your default generation backend and configure model credentials.
-                </p>
-            </div>
-
-            <!-- Default Provider Selector -->
-            <div class="flex flex-col gap-2">
-                <Label>Default AI Provider</Label>
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <button
-                        type="button"
-                        class="flex flex-col items-start gap-1.5 rounded-xl border p-4 text-left transition-all duration-150 active:scale-[0.99]"
-                        :class="
-                            form.ai_provider === 'ollama'
-                                ? 'border-primary bg-accent-tint/50 shadow-xs'
-                                : 'border-border bg-card hover:border-foreground/50'
-                        "
-                        @click="selectDefaultProvider('ollama')"
-                    >
-                        <div class="flex w-full items-center justify-between gap-2">
-                            <span class="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                                <Server class="size-4 text-primary" />
-                                Ollama (Local)
-                            </span>
-                            <Badge v-if="form.ai_provider === 'ollama'" variant="default" class="text-[11px]">
-                                Default
-                            </Badge>
-                        </div>
-                        <p class="text-xs leading-relaxed text-muted-foreground">
-                            Run models privately on your own machine with zero API costs.
-                        </p>
-                    </button>
-
-                    <button
-                        type="button"
-                        class="flex flex-col items-start gap-1.5 rounded-xl border p-4 text-left transition-all duration-150 active:scale-[0.99]"
-                        :class="
-                            form.ai_provider === 'google_ai_studio'
-                                ? 'border-primary bg-accent-tint/50 shadow-xs'
-                                : 'border-border bg-card hover:border-foreground/50'
-                        "
-                        @click="selectDefaultProvider('google_ai_studio')"
-                    >
-                        <div class="flex w-full items-center justify-between gap-2">
-                            <span class="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
-                                <Cloud class="size-4 text-primary" />
-                                Google AI Studio
-                            </span>
-                            <Badge v-if="form.ai_provider === 'google_ai_studio'" variant="default" class="text-[11px]">
-                                Default
-                            </Badge>
-                        </div>
-                        <p class="text-xs leading-relaxed text-muted-foreground">
-                            Fast Gemini API generation with structured JSON output and SSE streaming.
-                        </p>
-                    </button>
-                </div>
-            </div>
-
-            <!-- Provider Settings Tabs -->
-            <Card class="gap-5 py-6 shadow-xs">
-                <CardContent class="flex flex-col gap-5 px-4 sm:px-6">
-                    <Tabs :model-value="activeTab" @update:model-value="handleTabChange">
-                        <TabsList class="grid w-full grid-cols-2">
-                            <TabsTrigger value="ollama" class="px-2 text-xs sm:px-2.5 sm:text-sm">
-                                <Server />
-                                Ollama (Local)
-                            </TabsTrigger>
-                            <TabsTrigger value="google_ai_studio" class="px-2 text-xs sm:px-2.5 sm:text-sm">
-                                <Cloud />
-                                Google AI Studio
-                            </TabsTrigger>
-                        </TabsList>
-
-                        <!-- Ollama Configuration -->
-                        <TabsContent value="ollama" class="mt-5 flex flex-col gap-5">
-                            <Alert
-                                :variant="!ollamaChecked ? 'default' : isOllamaConnected ? 'success' : 'destructive'"
-                                class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center"
-                            >
-                                <div class="flex items-start gap-2.5">
-                                    <CheckCircle2
-                                        v-if="ollamaChecked && isOllamaConnected"
-                                        animate-on-mount
-                                        class="mt-0.5 size-4 shrink-0"
-                                    />
-                                    <XCircle
-                                        v-else-if="ollamaChecked"
-                                        animate-on-mount
-                                        class="mt-0.5 size-4 shrink-0"
-                                    />
-                                    <Server v-else class="mt-0.5 size-4 shrink-0" />
-                                    <div>
-                                        <AlertTitle>
-                                            {{
-                                                !ollamaChecked
-                                                    ? 'Ollama Connection Not Checked'
-                                                    : isOllamaConnected
-                                                      ? 'Connected to Ollama'
-                                                      : 'Ollama Offline or Unreachable'
-                                            }}
-                                        </AlertTitle>
-                                        <AlertDescription v-if="ollamaChecked && isOllamaConnected">
-                                            {{ installedModels.length }} local model{{
-                                                installedModels.length === 1 ? '' : 's'
-                                            }}
-                                            available.
-                                        </AlertDescription>
-                                        <AlertDescription v-else-if="ollamaChecked">
-                                            {{ ollamaError ?? 'Run `ollama serve` locally and test again.' }}
-                                        </AlertDescription>
-                                        <AlertDescription v-else>
-                                            Test your local Ollama server to list installed models.
-                                        </AlertDescription>
-                                    </div>
-                                </div>
-
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    :disabled="testingOllama || probingInitialOllama"
-                                    class="w-full shrink-0 bg-card sm:w-auto"
-                                    @click="testOllamaConnection"
-                                >
-                                    <RefreshCw :class="testingOllama || probingInitialOllama ? 'animate-spin' : ''" />
-                                    {{ testingOllama || probingInitialOllama ? 'Testing…' : 'Test Connection' }}
-                                </Button>
-                            </Alert>
-
-                            <div class="flex flex-col gap-1.5">
-                                <Label for="ollama_base_url">Ollama Base URL</Label>
-                                <Input
-                                    id="ollama_base_url"
-                                    v-model="form.ollama_base_url"
-                                    type="url"
-                                    required
-                                    :aria-invalid="Boolean(form.errors.ollama_base_url)"
-                                    :placeholder="OLLAMA_URL_PLACEHOLDER"
-                                />
-                                <p v-if="form.errors.ollama_base_url" class="text-xs text-destructive">
-                                    {{ form.errors.ollama_base_url }}
-                                </p>
-                            </div>
-
-                            <div class="flex flex-col gap-1.5">
-                                <Label for="default_model">Default Ollama Model</Label>
-                                <Select v-if="installedModels.length > 0" v-model="form.default_model">
-                                    <SelectTrigger id="default_model" class="w-full">
-                                        <SelectValue placeholder="Choose a default model" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectGroup>
-                                            <SelectItem
-                                                v-for="model in ollamaModelOptions"
-                                                :key="model.name"
-                                                :value="model.name"
-                                            >
-                                                {{ model.name }}
-                                                {{ model.size ? `(${formatGigabytes(model.size)})` : '' }}
-                                            </SelectItem>
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
-                                <Input
-                                    v-else
-                                    id="default_model"
-                                    v-model="form.default_model"
-                                    type="text"
-                                    required
-                                    :aria-invalid="Boolean(form.errors.default_model)"
-                                    placeholder="llama3.2"
-                                />
-                                <p class="text-xs text-muted-foreground">
-                                    Recommended 4B–8B local models for structured JSON output:
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        llama3.2
-                                    </code>
-                                    ,
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        qwen2.5:7b
-                                    </code>
-                                    , or
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        gemma3:4b
-                                    </code>
-                                    .
-                                </p>
-                                <p v-if="form.errors.default_model" class="text-xs text-destructive">
-                                    {{ form.errors.default_model }}
-                                </p>
-                            </div>
-                        </TabsContent>
-
-                        <!-- Google AI Studio Configuration -->
-                        <TabsContent value="google_ai_studio" class="mt-5 flex flex-col gap-5">
-                            <Alert
-                                :variant="!googleChecked ? 'default' : isGoogleConnected ? 'success' : 'destructive'"
-                                class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center"
-                            >
-                                <div class="flex items-start gap-2.5">
-                                    <CheckCircle2
-                                        v-if="googleChecked && isGoogleConnected"
-                                        animate-on-mount
-                                        class="mt-0.5 size-4 shrink-0"
-                                    />
-                                    <XCircle
-                                        v-else-if="googleChecked"
-                                        animate-on-mount
-                                        class="mt-0.5 size-4 shrink-0"
-                                    />
-                                    <Cloud v-else class="mt-0.5 size-4 shrink-0" />
-                                    <div>
-                                        <AlertTitle>
-                                            {{
-                                                !googleChecked
-                                                    ? hasEffectiveGoogleKey
-                                                        ? 'Google AI Studio Key Configured'
-                                                        : 'Google AI Studio API Key Needed'
-                                                    : isGoogleConnected
-                                                      ? 'Connected to Google AI Studio'
-                                                      : 'Google AI Studio Unavailable'
-                                            }}
-                                        </AlertTitle>
-                                        <AlertDescription v-if="googleChecked && isGoogleConnected">
-                                            {{ googleModels.length }} Gemini model{{
-                                                googleModels.length === 1 ? '' : 's'
-                                            }}
-                                            available for content generation.
-                                        </AlertDescription>
-                                        <AlertDescription v-else-if="googleChecked">
-                                            {{ googleError ?? 'Verify your Google AI Studio API key and try again.' }}
-                                        </AlertDescription>
-                                        <AlertDescription v-else>
-                                            {{
-                                                hasEffectiveGoogleKey
-                                                    ? 'Click Test Connection to verify your API key and load available Gemini models.'
-                                                    : 'Enter a Google AI Studio API key below or set GOOGLE_AI_STUDIO_API_KEY in .env.'
-                                            }}
-                                        </AlertDescription>
-                                    </div>
-                                </div>
-
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    :disabled="testingGoogle || probingInitialGoogle"
-                                    class="w-full shrink-0 bg-card sm:w-auto"
-                                    @click="testGoogleConnection"
-                                >
-                                    <RefreshCw :class="testingGoogle || probingInitialGoogle ? 'animate-spin' : ''" />
-                                    {{ testingGoogle || probingInitialGoogle ? 'Testing…' : 'Test Connection' }}
-                                </Button>
-                            </Alert>
-
-                            <div class="flex flex-col gap-1.5">
-                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <Label for="google_ai_api_key">Google AI Studio API Key</Label>
-                                    <div class="flex flex-wrap items-center gap-2">
-                                        <Badge
-                                            v-if="props.has_saved_google_api_key && !form.clear_google_api_key"
-                                            variant="secondary"
-                                            class="font-mono text-[11px]"
-                                        >
-                                            <KeyRound class="size-3" />
-                                            Saved ({{ props.google_api_key_preview }})
-                                        </Badge>
-                                        <Badge
-                                            v-else-if="props.has_env_google_api_key"
-                                            variant="secondary"
-                                            class="font-mono text-[11px]"
-                                        >
-                                            <KeyRound class="size-3" />
-                                            From .env ({{ props.google_api_key_preview }})
-                                        </Badge>
-                                        <Button
-                                            v-if="props.has_saved_google_api_key && !form.clear_google_api_key"
-                                            type="button"
-                                            variant="ghost"
-                                            size="xs"
-                                            class="h-6 text-destructive hover:text-destructive"
-                                            @click="markClearSavedKey"
-                                        >
-                                            <Trash2 class="size-3" />
-                                            Clear
-                                        </Button>
-                                    </div>
-                                </div>
-
-                                <div class="relative flex items-center">
-                                    <Input
-                                        id="google_ai_api_key"
-                                        v-model="form.google_ai_api_key"
-                                        :type="showApiKey ? 'text' : 'password'"
-                                        autocomplete="off"
-                                        class="pr-10 font-mono text-sm"
-                                        :aria-invalid="Boolean(form.errors.google_ai_api_key)"
-                                        :placeholder="
-                                            props.has_saved_google_api_key && !form.clear_google_api_key
-                                                ? 'Leave blank to keep saved API key'
-                                                : props.has_env_google_api_key
-                                                  ? 'Leave blank to use .env API key'
-                                                  : 'AIza...'
-                                        "
-                                        @input="handleApiKeyInput"
-                                    />
-                                    <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="icon-xs"
-                                        class="absolute right-1.5"
-                                        :aria-label="showApiKey ? 'Hide API key' : 'Show API key'"
-                                        @click="showApiKey = !showApiKey"
-                                    >
-                                        <Transition name="icon-swap" mode="out-in">
-                                            <EyeOff v-if="showApiKey" key="hide-key" />
-                                            <Eye v-else key="show-key" />
-                                        </Transition>
-                                    </Button>
-                                </div>
-
-                                <p v-if="form.clear_google_api_key" class="text-xs text-warning">
-                                    Saved API key will be removed when you click Save Settings.
-                                </p>
-                                <p v-else class="text-xs text-muted-foreground">
-                                    Stored encrypted in your database using Laravel's
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        APP_KEY
-                                    </code>
-                                    . You can also set
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        GOOGLE_AI_STUDIO_API_KEY
-                                    </code>
-                                    in
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        .env
-                                    </code>
-                                    .
-                                </p>
-                                <p v-if="form.errors.google_ai_api_key" class="text-xs text-destructive">
-                                    {{ form.errors.google_ai_api_key }}
-                                </p>
-                            </div>
-
-                            <div class="flex flex-col gap-1.5">
-                                <Label for="google_ai_default_model">Default Google AI Studio Model</Label>
-                                <Select v-if="googleModels.length > 0" v-model="form.google_ai_default_model">
-                                    <SelectTrigger id="google_ai_default_model" class="w-full">
-                                        <SelectValue placeholder="Choose a Gemini model" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectGroup>
-                                            <SelectItem
-                                                v-for="model in googleModelOptions"
-                                                :key="model.name"
-                                                :value="model.name"
-                                            >
-                                                {{ model.display_name }}
-                                                <span
-                                                    v-if="model.display_name !== model.name"
-                                                    class="text-muted-foreground"
-                                                >
-                                                    ({{ model.name }})
-                                                </span>
-                                            </SelectItem>
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
-                                <Input
-                                    v-else
-                                    id="google_ai_default_model"
-                                    v-model="form.google_ai_default_model"
-                                    type="text"
-                                    required
-                                    :aria-invalid="Boolean(form.errors.google_ai_default_model)"
-                                    placeholder="gemini-2.5-flash"
-                                />
-                                <p class="text-xs text-muted-foreground">
-                                    Recommended Gemini models:
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        gemini-2.5-flash
-                                    </code>
-                                    ,
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        gemini-2.5-flash-lite
-                                    </code>
-                                    , or
-                                    <code
-                                        class="rounded bg-secondary px-1 py-0.5 font-mono text-[11px] text-foreground"
-                                    >
-                                        gemini-2.5-pro
-                                    </code>
-                                    .
-                                </p>
-                                <p v-if="form.errors.google_ai_default_model" class="text-xs text-destructive">
-                                    {{ form.errors.google_ai_default_model }}
-                                </p>
-                            </div>
-                        </TabsContent>
-                    </Tabs>
-                </CardContent>
-
-                <CardFooter class="justify-end border-t border-border px-4 pt-4 sm:px-6">
-                    <Button type="submit" class="w-full sm:w-auto" :disabled="form.processing">
-                        <Loader2 v-if="form.processing" class="animate-spin" />
-                        {{ form.processing ? 'Saving…' : 'Save Settings' }}
-                    </Button>
-                </CardFooter>
-            </Card>
-        </form>
-
-        <!-- Token Optimization & Cache Section -->
+        <!-- Quiz Sound Cues Section -->
         <Card class="gap-5 py-6 shadow-xs">
             <CardHeader class="px-4 pb-0 sm:px-6">
-                <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div class="flex items-start justify-between gap-3">
                     <div>
                         <CardTitle class="flex items-center gap-2 text-base">
-                            <Sparkles class="size-4 text-brand-spark" />
-                            Token Optimization &amp; Cache
+                            <Volume2 v-if="soundEnabled" class="size-4 text-primary" />
+                            <VolumeX v-else class="size-4 text-muted-foreground" />
+                            Quiz Sound Cues
                         </CardTitle>
                         <CardDescription class="mt-1 text-xs">
-                            GabayAI saves tokens automatically using database caches, strict JSON outputs, compact
-                            prompts, and reduced Gemini thinking overhead.
+                            Play gentle audio feedback when you answer quiz questions right or wrong. Changes apply
+                            immediately on this device.
                         </CardDescription>
                     </div>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        class="w-full shrink-0 sm:w-auto"
-                        :disabled="clearingCache || totalCachedEntries === 0"
-                        @click="clearAiCache"
-                    >
-                        <Loader2 v-if="clearingCache" class="animate-spin" />
-                        <Trash2 v-else />
-                        {{ clearingCache ? 'Clearing…' : 'Clear AI Cache' }}
-                    </Button>
+                    <Badge variant="tint" class="shrink-0 text-[11px]">Auto-saved</Badge>
                 </div>
             </CardHeader>
 
-            <CardContent class="flex flex-col gap-4 px-4 sm:px-6">
-                <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div class="rounded-lg border border-border bg-muted/35 p-3">
-                        <p class="text-[11px] font-medium text-muted-foreground">Cached Explanations</p>
-                        <p class="mt-1 font-mono text-lg font-semibold text-foreground">
-                            {{ props.token_cache_stats.explanation_entries }}
+            <CardContent class="flex flex-col gap-5 px-4 sm:px-6">
+                <div
+                    class="flex items-center justify-between gap-4 rounded-xl border border-border bg-secondary/35 px-3.5 py-3"
+                >
+                    <div class="min-w-0">
+                        <Label for="quiz_sound_enabled" class="cursor-pointer">Answer sound cues</Label>
+                        <p class="mt-0.5 text-xs text-muted-foreground">
+                            Soft chime for correct answers and a muted tap for missed answers.
                         </p>
                     </div>
-                    <div class="rounded-lg border border-border bg-muted/35 p-3">
-                        <p class="text-[11px] font-medium text-muted-foreground">Cached Study Chunks</p>
-                        <p class="mt-1 font-mono text-lg font-semibold text-foreground">
-                            {{ props.token_cache_stats.chunk_entries }}
-                        </p>
-                    </div>
-                    <div class="rounded-lg border border-border bg-muted/35 p-3">
-                        <p class="text-[11px] font-medium text-muted-foreground">Total Cache Hits</p>
-                        <p class="mt-1 font-mono text-lg font-semibold text-foreground">
-                            {{ totalCacheHits }}
-                        </p>
-                    </div>
-                    <div class="rounded-lg border border-border bg-muted/35 p-3">
-                        <p class="text-[11px] font-medium text-muted-foreground">Est. Tokens Saved</p>
-                        <p class="mt-1 font-mono text-lg font-semibold text-primary">
-                            {{ props.token_cache_stats.estimated_tokens_saved.toLocaleString() }}
-                        </p>
+                    <Switch
+                        id="quiz_sound_enabled"
+                        :model-value="soundEnabled"
+                        aria-label="Enable quiz sound cues"
+                        @update:model-value="handleSoundToggle"
+                    />
+                </div>
+
+                <div class="flex flex-col gap-2" :class="!soundEnabled ? 'opacity-50' : ''">
+                    <Label>Cue volume</Label>
+                    <div class="grid grid-cols-3 gap-2 rounded-xl border border-border bg-secondary/50 p-1">
+                        <button
+                            v-for="option in volumeOptions"
+                            :key="option.value"
+                            type="button"
+                            :disabled="!soundEnabled"
+                            class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150 disabled:pointer-events-none"
+                            :class="
+                                soundVolume === option.value
+                                    ? 'bg-primary text-primary-foreground shadow-xs'
+                                    : 'text-muted-foreground hover:bg-card/70 hover:text-foreground'
+                            "
+                            :aria-pressed="soundVolume === option.value"
+                            @click="selectSoundVolume(option.value)"
+                        >
+                            {{ option.label }}
+                        </button>
                     </div>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="secondary" class="gap-1 text-[11px] font-normal">
-                        <Layers class="size-3" />
-                        Database Explanation Cache
+                <div class="flex flex-col gap-2" :class="!soundEnabled ? 'opacity-50' : ''">
+                    <Label>Preview cues</Label>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            :disabled="!soundEnabled"
+                            @click="previewCue('correct')"
+                        >
+                            <CheckCircle2 class="text-success" />
+                            Correct cue
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            :disabled="!soundEnabled"
+                            @click="previewCue('incorrect')"
+                        >
+                            <XCircle class="text-destructive" />
+                            Incorrect cue
+                        </Button>
+                    </div>
+                </div>
+            </CardContent>
+        </Card>
+
+        <!-- Offline Study & Installable App Section -->
+        <Card class="gap-4 py-6 shadow-xs">
+            <CardHeader class="px-4 pb-0 sm:px-6">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <CardTitle class="flex items-center gap-2 text-base">
+                            <Smartphone class="size-4 text-primary" />
+                            Mobile App &amp; Offline Study
+                        </CardTitle>
+                        <CardDescription class="mt-1 text-xs">
+                            Install GabayAI as an app and keep studying visited flashcard decks offline.
+                        </CardDescription>
+                    </div>
+                    <Badge
+                        :variant="
+                            pwaStatus.availability === 'ready'
+                                ? 'success'
+                                : pwaStatus.availability === 'insecure_origin'
+                                  ? 'warning'
+                                  : 'secondary'
+                        "
+                        class="shrink-0 text-[11px]"
+                    >
+                        {{
+                            pwaStatus.isStandalone
+                                ? 'Installed'
+                                : pwaStatus.availability === 'ready'
+                                  ? 'Ready'
+                                  : pwaStatus.availability === 'insecure_origin'
+                                    ? 'HTTPS / Localhost needed'
+                                    : 'Unavailable'
+                        }}
                     </Badge>
-                    <Badge variant="secondary" class="text-[11px] font-normal">Study Chunk Cache</Badge>
-                    <Badge variant="secondary" class="text-[11px] font-normal">Strict JSON Explanations</Badge>
-                    <Badge variant="secondary" class="text-[11px] font-normal">Minimal Gemini Thinking</Badge>
-                    <Badge variant="secondary" class="text-[11px] font-normal">Compact Prompts &amp; Parsing</Badge>
+                </div>
+            </CardHeader>
+            <CardContent class="px-4 text-xs text-muted-foreground sm:px-6">
+                <p v-if="pwaStatus.availability === 'ready'">
+                    Offline caching is active on this browser. Visited flashcard study sessions stay available offline
+                    and reviews sync automatically when you reconnect.
+                </p>
+                <p v-else-if="pwaStatus.availability === 'insecure_origin'">
+                    You are accessing GabayAI over plain HTTP ({{ pwaStatus.origin }}). Browsers enable Service Workers
+                    and PWA install only on <code class="font-mono">localhost</code> or
+                    <code class="font-mono">https://</code>
+                    origins. Flashcard reviews queued while disconnected on this tab will still sync once reconnected.
+                </p>
+                <p v-else>Service Workers are not supported by this browser context.</p>
+            </CardContent>
+        </Card>
+
+        <!-- Data Portability & Account Deletion -->
+        <Card v-if="authUser" class="gap-5 py-6 shadow-xs">
+            <CardHeader class="px-4 pb-0 sm:px-6">
+                <CardTitle class="flex items-center gap-2 text-base">
+                    <Download class="size-4 text-primary" />
+                    Your Data &amp; Account Lifecycle
+                </CardTitle>
+                <CardDescription class="mt-1 text-xs">
+                    Download a portable copy of your study decks and learning history, or permanently delete your
+                    account.
+                </CardDescription>
+            </CardHeader>
+            <CardContent class="flex flex-col gap-5 px-4 sm:px-6">
+                <div
+                    class="flex flex-col justify-between gap-3 rounded-xl border border-border bg-secondary/30 p-4 sm:flex-row sm:items-center"
+                >
+                    <div class="min-w-0">
+                        <p class="text-sm font-semibold text-foreground">Export personal data</p>
+                        <p class="mt-0.5 text-xs text-muted-foreground">
+                            Downloads a JSON archive containing your profile, tags, decks, flashcards, quiz questions,
+                            bookmarks, and review history (excluding passwords and API keys).
+                        </p>
+                    </div>
+                    <Button as-child variant="outline" size="sm" class="shrink-0">
+                        <a href="/settings/export" download>
+                            <Download />
+                            Download JSON Archive
+                        </a>
+                    </Button>
+                </div>
+
+                <div
+                    class="flex flex-col justify-between gap-3 rounded-xl border border-danger-border bg-danger-subtle/50 p-4 sm:flex-row sm:items-center"
+                >
+                    <div class="min-w-0">
+                        <p class="flex items-center gap-1.5 text-sm font-semibold text-destructive">
+                            <AlertTriangle class="size-4" />
+                            Delete account
+                        </p>
+                        <p class="mt-0.5 text-xs text-muted-foreground">
+                            Permanently deletes your account, owned decks, uploaded study files, and review history.
+                        </p>
+                    </div>
+                    <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        class="shrink-0"
+                        @click="handleDeleteDialogChange(true)"
+                    >
+                        <Trash2 />
+                        Delete Account
+                    </Button>
                 </div>
             </CardContent>
         </Card>
     </div>
+
+    <Dialog :open="deleteDialogOpen" @update:open="handleDeleteDialogChange">
+        <DialogContent class="sm:max-w-md">
+            <DialogHeader>
+                <DialogTitle>Delete your account permanently?</DialogTitle>
+                <DialogDescription>
+                    This action cannot be undone. Enter your current password to permanently erase your account and all
+                    study data.
+                </DialogDescription>
+            </DialogHeader>
+
+            <form class="flex flex-col gap-4" @submit.prevent="submitDeleteAccount">
+                <div class="flex flex-col gap-1.5">
+                    <Label for="delete-account-password">Current Password</Label>
+                    <Input
+                        id="delete-account-password"
+                        v-model="deleteAccountForm.current_password"
+                        type="password"
+                        required
+                        autocomplete="current-password"
+                        :aria-invalid="Boolean(deleteAccountForm.errors.current_password)"
+                    />
+                    <p v-if="deleteAccountForm.errors.current_password" class="text-xs text-destructive">
+                        {{ deleteAccountForm.errors.current_password }}
+                    </p>
+                </div>
+
+                <DialogFooter>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        :disabled="deleteAccountForm.processing"
+                        @click="handleDeleteDialogChange(false)"
+                    >
+                        Cancel
+                    </Button>
+                    <Button type="submit" variant="destructive" :disabled="deleteAccountForm.processing">
+                        <Loader2 v-if="deleteAccountForm.processing" class="animate-spin" />
+                        {{ deleteAccountForm.processing ? 'Deleting…' : 'Permanently Delete Account' }}
+                    </Button>
+                </DialogFooter>
+            </form>
+        </DialogContent>
+    </Dialog>
 </template>
