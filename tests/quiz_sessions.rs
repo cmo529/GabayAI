@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
-use app::models::{AiProvider, Deck, DeckStatus, QuizQuestion, QuizSessionLog, User, UserSetting};
+use app::models::{
+    AiProvider, AiSetting, Deck, DeckStatus, GLOBAL_AI_SETTING_SCOPE, QuizQuestion, QuizSessionLog, User,
+};
 use app::services::ai::{QuizSummaryStreamFormatter, quiz_summary_max_output_tokens};
 use laravel::http::client;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
 #[laravel::test]
@@ -338,8 +340,8 @@ fn quiz_summary_stream_formatter_formats_sections_handles_splits_and_passthrough
 #[laravel::test]
 async fn quiz_summary_streams_google_ai_analysis_with_strict_schema(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaSummaryKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -552,15 +554,16 @@ async fn quiz_summary_validates_payload_and_enforces_deck_ownership(app: Applica
 }
 
 #[laravel::test]
-async fn quiz_tutor_follows_user_settings_instead_of_deck_provider(app: Application) -> laravel::Result<()> {
+async fn quiz_tutor_follows_global_ai_settings_instead_of_deck_provider(app: Application) -> laravel::Result<()> {
+    let mut setting = create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
+        ai_provider: AiProvider::Ollama,
+        default_model: "qwen2.5:7b",
+    })
+    .await?;
+
     {
         let ollama_user = User::factory().create().await?;
-        create!(UserSetting {
-            user: &ollama_user,
-            ai_provider: AiProvider::Ollama,
-            default_model: "qwen2.5:7b",
-        })
-        .await?;
 
         let deck = create!(Deck {
             user: &ollama_user,
@@ -579,13 +582,12 @@ async fn quiz_tutor_follows_user_settings_instead_of_deck_provider(app: Applicat
             .await
             .assert_inertia()
             .component("Quiz/Show")
-            .equals("tutor_provider", "ollama")
-            .equals("tutor_model", "qwen2.5:7b");
+            .missing("tutor_provider")
+            .missing("tutor_model");
 
         let explain_ndjson =
             "{\"message\":{\"content\":\"{\\\"why_correct\\\":\\\"Ollama explained this.\\\"}\"},\"done\":true}\n";
-        let summary_ndjson =
-            "{\"message\":{\"content\":\"{\\\"strengths\\\":[\\\"Good recall\\\"],\\\"focus_areas\\\":[\\\"Keep practicing\\\"]}\"},\"done\":true}\n";
+        let summary_ndjson = "{\"message\":{\"content\":\"{\\\"strengths\\\":[\\\"Good recall\\\"],\\\"focus_areas\\\":[\\\"Keep practicing\\\"]}\"},\"done\":true}\n";
 
         let http = client::fake()
             .with(
@@ -621,15 +623,12 @@ async fn quiz_tutor_follows_user_settings_instead_of_deck_provider(app: Applicat
             .assert_see("Good recall");
 
         http.assert_sent_count(2);
-        http.assert_sent(|req| {
-            req.url() == "http://localhost:11434/api/chat" && req.data()["model"] == "qwen2.5:7b"
-        });
+        http.assert_sent(|req| req.url() == "http://localhost:11434/api/chat" && req.data()["model"] == "qwen2.5:7b");
     }
 
     {
         let google_user = User::factory().create().await?;
-        create!(UserSetting {
-            user: &google_user,
+        update!(setting {
             ai_provider: AiProvider::GoogleAiStudio,
             google_ai_api_key: Some("AIzaTutorKey".to_owned()),
             google_ai_default_model: "gemini-2.5-flash-lite",
@@ -653,8 +652,8 @@ async fn quiz_tutor_follows_user_settings_instead_of_deck_provider(app: Applicat
             .await
             .assert_inertia()
             .component("Quiz/Show")
-            .equals("tutor_provider", "google_ai_studio")
-            .equals("tutor_model", "gemini-2.5-flash-lite");
+            .missing("tutor_provider")
+            .missing("tutor_model");
 
         let explain_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"why_correct\\\":\\\"Google AI explained this.\\\"}\"}]}}]}\n\n";
         let summary_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"strengths\\\":[\\\"Strong grasp\\\"],\\\"focus_areas\\\":[\\\"Review tomorrow\\\"]}\"}]}}]}\n\n";

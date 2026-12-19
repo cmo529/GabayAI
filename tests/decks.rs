@@ -16,7 +16,9 @@ async fn users_can_create_and_view_a_deck(app: Application) -> laravel::Result<(
         .await
         .assert_inertia()
         .component("Decks/Create")
-        .has("default_model");
+        .equals("ai_configured", true)
+        .missing("default_model")
+        .missing("default_provider");
 
     app.post("/decks")
         .acting_as(&user)
@@ -30,7 +32,6 @@ async fn users_can_create_and_view_a_deck(app: Application) -> laravel::Result<(
         .form([
             ("title", "Distributed Systems"),
             ("description", "Consensus and replication"),
-            ("model_name", "llama3.2"),
             (
                 "raw_notes",
                 "Raft splits consensus into leader election and log replication.",
@@ -125,7 +126,7 @@ async fn users_can_delete_a_deck_with_related_records_and_source_files(app: Appl
 
     app.post("/decks")
         .acting_as(&user)
-        .form([("title", "Networking Notes"), ("model_name", "llama3.2")])
+        .form([("title", "Networking Notes")])
         .attach(
             "source_file",
             Attachment::from_data(b"TCP uses a three-way handshake.".to_vec(), "tcp.txt"),

@@ -1,6 +1,6 @@
 use app::models::{
-    AiChunkCache, AiProvider, Deck, DeckStatus, Flashcard, GenerationMode, QuizExplanationCache, QuizQuestion,
-    QuizQuestionType, Source, SourceKind, User, UserSetting,
+    AiChunkCache, AiProvider, AiSetting, Deck, DeckStatus, Flashcard, GLOBAL_AI_SETTING_SCOPE, GenerationMode,
+    QuizExplanationCache, QuizQuestion, QuizQuestionType, Source, SourceKind, User,
 };
 use app::services::DocumentParserService;
 use app::services::ai::{ExplanationStreamFormatter, explanation_max_output_tokens};
@@ -148,8 +148,8 @@ async fn quiz_explanation_caches_strict_json_responses_in_db_and_skips_repeat_ap
     app: Application,
 ) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    let mut setting = create!(UserSetting {
-        user: &user,
+    let mut setting = create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaCacheKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -394,12 +394,9 @@ async fn workflow_caches_identical_text_and_photo_chunks_per_user_and_isolates_a
     })
     .await?;
 
-    app.workflow(GenerateStudyDeck {
-        deck_id: deck_a1.id,
-        user_id: user_a.id,
-    })
-    .await
-    .assert_completed();
+    app.workflow(GenerateStudyDeck::new(deck_a1.id, user_a.id))
+        .await
+        .assert_completed();
     http.assert_sent_count(1);
 
     // Deck 2 for User A (identical text) -> cache hit (0 new calls!)
@@ -411,12 +408,9 @@ async fn workflow_caches_identical_text_and_photo_chunks_per_user_and_isolates_a
     })
     .await?;
 
-    app.workflow(GenerateStudyDeck {
-        deck_id: deck_a2.id,
-        user_id: user_a.id,
-    })
-    .await
-    .assert_completed();
+    app.workflow(GenerateStudyDeck::new(deck_a2.id, user_a.id))
+        .await
+        .assert_completed();
     http.assert_sent_count(1);
     assert_eq!(
         Flashcard::query()
@@ -442,12 +436,9 @@ async fn workflow_caches_identical_text_and_photo_chunks_per_user_and_isolates_a
     })
     .await?;
 
-    app.workflow(GenerateStudyDeck {
-        deck_id: deck_b1.id,
-        user_id: user_b.id,
-    })
-    .await
-    .assert_completed();
+    app.workflow(GenerateStudyDeck::new(deck_b1.id, user_b.id))
+        .await
+        .assert_completed();
     http.assert_sent_count(2);
 
     // Photo batch caching for User A -> Deck 1 misses (call #3), Deck 2 hits (still 3 calls!)
@@ -463,12 +454,9 @@ async fn workflow_caches_identical_text_and_photo_chunks_per_user_and_isolates_a
         storage_path: Some("photos/a.jpg".to_owned()),
     })
     .await?;
-    app.workflow(GenerateStudyDeck {
-        deck_id: photo_deck_1.id,
-        user_id: user_a.id,
-    })
-    .await
-    .assert_completed();
+    app.workflow(GenerateStudyDeck::new(photo_deck_1.id, user_a.id))
+        .await
+        .assert_completed();
     http.assert_sent_count(3);
 
     let photo_deck_2 = Deck::factory().for_(Deck::user, &user_a).pending().create().await?;
@@ -479,12 +467,9 @@ async fn workflow_caches_identical_text_and_photo_chunks_per_user_and_isolates_a
         storage_path: Some("photos/b.jpg".to_owned()),
     })
     .await?;
-    app.workflow(GenerateStudyDeck {
-        deck_id: photo_deck_2.id,
-        user_id: user_a.id,
-    })
-    .await
-    .assert_completed();
+    app.workflow(GenerateStudyDeck::new(photo_deck_2.id, user_a.id))
+        .await
+        .assert_completed();
     http.assert_sent_count(3);
 
     Ok(())
@@ -496,31 +481,102 @@ async fn provider_aware_chunk_sizing_uses_fewer_chunks_for_google_ai_than_ollama
 ) -> laravel::Result<()> {
     let _broadcasts = broadcast::fake();
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaChunkSizingKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
     })
     .await?;
 
-    // ~6,400 chars: fits into 1 Gemini chunk (7,500 chars) vs 3 Ollama chunks (2,800 chars, 300 overlap)
-    let source_text = (1..=72)
+    // 1. QuizBank (~6,400 chars): fits into 1 Gemini chunk (7,500 chars) vs 3 Ollama chunks (2,800 chars, 300 overlap)
+    let quiz_bank_text = (1..=42)
+        .map(|i| {
+            format!(
+                "{i}. Virtual memory question {i} about page translation and frame allocation?\n\
+                 A. Option alpha {i}\nB. Option beta {i}\nC. Option gamma {i}\nD. Option delta {i}\nAnswer: A"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    assert!(quiz_bank_text.chars().count() > 6_000);
+    assert!(quiz_bank_text.chars().count() < 7_400);
+
+    // 2. Lecture (~5,400 chars): Gemini uses 3,200-char chunks (2 chunks) vs Ollama's 2,000-char chunks (4 chunks)
+    let lecture_text = (1..=60)
         .map(|i| format!("Paragraph {i}: Virtual memory paging maps virtual pages to physical frames efficiently."))
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(source_text.chars().count() > 6_000);
-    assert!(source_text.chars().count() < 7_400);
+    assert!(lecture_text.chars().count() > 5_000);
+    assert!(lecture_text.chars().count() < 6_000);
 
+    let topics = [
+        (
+            "Translation Lookaside Buffer",
+            "Hardware cache storing recent virtual-to-physical page mappings",
+            "memory lookup",
+        ),
+        (
+            "Page Fault Handler",
+            "Kernel routine invoked when a referenced page is absent from RAM",
+            "page miss",
+        ),
+        (
+            "Demand Paging",
+            "Strategy loading virtual pages into physical frames only upon access",
+            "process launch",
+        ),
+        (
+            "Working Set Model",
+            "Tracks active pages used within a recent window to prevent thrashing",
+            "concurrency spike",
+        ),
+        (
+            "Clock Replacement",
+            "Approximates least-recently-used eviction using reference bits",
+            "frame eviction",
+        ),
+        (
+            "Multi-Level Page Table",
+            "Hierarchical directory avoiding contiguous allocation of unused entries",
+            "sparse address space",
+        ),
+        (
+            "Internal Fragmentation",
+            "Unused memory inside an allocated fixed-size page frame",
+            "small allocation",
+        ),
+        (
+            "Dirty Bit Tracking",
+            "Flags modified pages so clean frames can be discarded without disk writes",
+            "page replacement",
+        ),
+    ];
+    let flashcards: Vec<_> = topics
+        .iter()
+        .map(|(term, desc, _)| json!({ "front": format!("What is {term}?"), "back": desc }))
+        .collect();
+    let quiz_questions: Vec<_> = topics
+        .iter()
+        .enumerate()
+        .map(|(idx, (term, desc, trigger))| {
+            json!({
+                "question_type": "single_choice",
+                "question": format!("During a {trigger}, which mechanism provides: {desc}?"),
+                "options": [
+                    (*term),
+                    format!("Interrupt Controller {idx}"),
+                    format!("DMA Ring Buffer {idx}"),
+                    format!("Bus Arbiter {idx}")
+                ],
+                "correct_indices": [0],
+                "rationale": format!("{term} directly handles {trigger}.")
+            })
+        })
+        .collect();
     let valid_json = json!({
-        "flashcards": [{ "front": "What is paging?", "back": "Maps virtual pages to frames." }],
-        "quiz_questions": [{
-            "question_type": "true_false",
-            "question": "Paging maps virtual pages to physical frames.",
-            "options": ["True", "False"],
-            "correct_indices": [0],
-            "rationale": "Frames back virtual pages in RAM."
-        }]
+        "flashcards": flashcards,
+        "quiz_questions": quiz_questions
     });
 
     let http = client::fake()
@@ -536,65 +592,108 @@ async fn provider_aware_chunk_sizing_uses_fewer_chunks_for_google_ai_than_ollama
         )
         .prevent_stray_requests();
 
-    let gemini_deck = create!(Deck {
+    let gemini_quiz_deck = create!(Deck {
         user: &user,
-        title: "Gemini Large Chunk",
+        title: "Gemini Quiz Bank Large Chunk",
         ai_provider: AiProvider::GoogleAiStudio,
         model_name: "gemini-2.5-flash",
         status: DeckStatus::Pending,
     })
     .await?;
     create!(Source {
-        deck: &gemini_deck,
+        deck: &gemini_quiz_deck,
         kind: SourceKind::Paste,
-        raw_text: Some(source_text.clone()),
+        raw_text: Some(quiz_bank_text.clone()),
     })
     .await?;
 
-    app.workflow(GenerateStudyDeck {
-        deck_id: gemini_deck.id,
-        user_id: user.id,
-    })
-    .await
-    .assert_completed();
+    app.workflow(GenerateStudyDeck::new(gemini_quiz_deck.id, user.id))
+        .await
+        .assert_completed();
 
-    let gemini_refreshed = Deck::find_or_fail(gemini_deck.id).await?;
-    assert_eq!(gemini_refreshed.total_chunks, 1);
+    let gemini_quiz_refreshed = Deck::find_or_fail(gemini_quiz_deck.id).await?;
+    assert_eq!(gemini_quiz_refreshed.total_chunks, 1);
 
-    let ollama_deck = create!(Deck {
+    let ollama_quiz_deck = create!(Deck {
         user: &user,
-        title: "Ollama Smaller Chunks",
+        title: "Ollama Quiz Bank Smaller Chunks",
         ai_provider: AiProvider::Ollama,
         model_name: "llama3.2",
         status: DeckStatus::Pending,
     })
     .await?;
     create!(Source {
-        deck: &ollama_deck,
+        deck: &ollama_quiz_deck,
         kind: SourceKind::Paste,
-        raw_text: Some(source_text),
+        raw_text: Some(quiz_bank_text),
     })
     .await?;
 
-    app.workflow(GenerateStudyDeck {
-        deck_id: ollama_deck.id,
-        user_id: user.id,
+    app.workflow(GenerateStudyDeck::new(ollama_quiz_deck.id, user.id))
+        .await
+        .assert_completed();
+
+    let ollama_quiz_refreshed = Deck::find_or_fail(ollama_quiz_deck.id).await?;
+    assert_eq!(ollama_quiz_refreshed.total_chunks, 3);
+
+    let gemini_lecture_deck = create!(Deck {
+        user: &user,
+        title: "Gemini Lecture Focused Chunks",
+        ai_provider: AiProvider::GoogleAiStudio,
+        model_name: "gemini-2.5-flash",
+        status: DeckStatus::Pending,
     })
-    .await
-    .assert_completed();
+    .await?;
+    create!(Source {
+        deck: &gemini_lecture_deck,
+        kind: SourceKind::Paste,
+        raw_text: Some(lecture_text.clone()),
+    })
+    .await?;
 
-    let ollama_refreshed = Deck::find_or_fail(ollama_deck.id).await?;
-    assert_eq!(ollama_refreshed.total_chunks, 3);
+    app.workflow(GenerateStudyDeck::new(gemini_lecture_deck.id, user.id))
+        .await
+        .assert_completed();
 
-    http.assert_sent_count(4);
+    let gemini_lecture_refreshed = Deck::find_or_fail(gemini_lecture_deck.id).await?;
+    assert!(gemini_lecture_refreshed.total_chunks >= 2);
+
+    let ollama_lecture_deck = create!(Deck {
+        user: &user,
+        title: "Ollama Lecture Smaller Chunks",
+        ai_provider: AiProvider::Ollama,
+        model_name: "llama3.2",
+        status: DeckStatus::Pending,
+    })
+    .await?;
+    create!(Source {
+        deck: &ollama_lecture_deck,
+        kind: SourceKind::Paste,
+        raw_text: Some(lecture_text),
+    })
+    .await?;
+
+    app.workflow(GenerateStudyDeck::new(ollama_lecture_deck.id, user.id))
+        .await
+        .assert_completed();
+
+    let ollama_lecture_refreshed = Deck::find_or_fail(ollama_lecture_deck.id).await?;
+    assert!(gemini_lecture_refreshed.total_chunks < ollama_lecture_refreshed.total_chunks);
+    http.assert_sent_count(
+        (gemini_quiz_refreshed.total_chunks
+            + ollama_quiz_refreshed.total_chunks
+            + gemini_lecture_refreshed.total_chunks
+            + ollama_lecture_refreshed.total_chunks) as usize,
+    );
 
     Ok(())
 }
 
 #[laravel::test]
-async fn settings_exposes_token_cache_stats_and_clear_endpoint_scopes_to_current_user(
+async fn admin_ai_settings_exposes_global_token_cache_stats_and_clears_all_caches(
     app: Application,
 ) -> laravel::Result<()> {
+    let admin = User::factory().admin().create().await?;
     let owner = User::factory().create().await?;
     let other = User::factory().create().await?;
 
@@ -651,44 +750,33 @@ async fn settings_exposes_token_cache_stats_and_clear_endpoint_scopes_to_current
     })
     .await?;
 
-    // Unauthenticated DELETE is rejected
-    app.delete("/settings/ai-cache").await.assert_unauthorized();
+    // Unauthenticated DELETE is rejected; regular user DELETE is forbidden
+    app.delete("/admin/ai-settings/cache")
+        .header("accept", "application/json")
+        .await
+        .assert_unauthorized();
 
-    let page = app.get("/settings").acting_as(&owner).await.assert_inertia();
-    page.component("Settings/Edit")
-        .equals("token_cache_stats.explanation_entries", 1)
-        .equals("token_cache_stats.explanation_hits", 2)
-        .equals("token_cache_stats.chunk_entries", 1)
-        .equals("token_cache_stats.chunk_hits", 1)
-        // (100+30)*2 + (400+150)*1 = 810
-        .equals("token_cache_stats.estimated_tokens_saved", 810);
-
-    app.delete("/settings/ai-cache")
+    app.delete("/admin/ai-settings/cache")
         .acting_as(&owner)
         .await
-        .assert_redirect_to("/settings");
+        .assert_forbidden();
 
-    assert_eq!(
-        QuizExplanationCache::query()
-            .filter(QuizExplanationCache::user_id.eq(owner.id))
-            .count()
-            .await?,
-        0
-    );
-    assert_eq!(
-        AiChunkCache::query()
-            .filter(AiChunkCache::user_id.eq(owner.id))
-            .count()
-            .await?,
-        0
-    );
-    assert_eq!(
-        QuizExplanationCache::query()
-            .filter(QuizExplanationCache::user_id.eq(other.id))
-            .count()
-            .await?,
-        1
-    );
+    let page = app.get("/admin/ai-settings").acting_as(&admin).await.assert_inertia();
+    page.component("Admin/AiSettings")
+        .equals("token_cache_stats.explanation_entries", 2)
+        .equals("token_cache_stats.explanation_hits", 3)
+        .equals("token_cache_stats.chunk_entries", 1)
+        .equals("token_cache_stats.chunk_hits", 1)
+        // (100+30)*2 + (90+20)*1 + (400+150)*1 = 920
+        .equals("token_cache_stats.estimated_tokens_saved", 920);
+
+    app.delete("/admin/ai-settings/cache")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_to("/admin/ai-settings");
+
+    assert_eq!(QuizExplanationCache::query().count().await?, 0);
+    assert_eq!(AiChunkCache::query().count().await?, 0);
 
     Ok(())
 }

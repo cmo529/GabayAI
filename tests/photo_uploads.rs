@@ -1,6 +1,8 @@
 use app::events::DeckGenerationProgressed;
 use app::http::handlers::decks;
-use app::models::{AiProvider, Deck, DeckStatus, Flashcard, QuizQuestion, Source, SourceKind, User, UserSetting};
+use app::models::{
+    AiProvider, AiSetting, Deck, DeckStatus, Flashcard, GLOBAL_AI_SETTING_SCOPE, QuizQuestion, Source, SourceKind, User,
+};
 use app::services::ai::detect_image_mime_type;
 use app::workflows::GenerateStudyDeck;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -149,8 +151,8 @@ async fn workflow_batches_multiple_photos_for_google_ai_studio_with_inline_data_
     let workflows = workflow::fake();
     let user = User::factory().create().await?;
 
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaPhotoVisionKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -159,11 +161,7 @@ async fn workflow_batches_multiple_photos_for_google_ai_studio_with_inline_data_
 
     app.post("/decks")
         .acting_as(&user)
-        .form([
-            ("title", "Cell Biology Photos"),
-            ("ai_provider", "google_ai_studio"),
-            ("model_name", "gemini-2.5-flash"),
-        ])
+        .form([("title", "Cell Biology Photos")])
         .attach("photos[]", Attachment::fake_image("slide-1.png", 32, 32))
         .attach("photos[]", Attachment::fake_image("slide-2.png", 32, 32))
         .attach("photos[]", Attachment::fake_image("slide-3.png", 32, 32))
@@ -252,12 +250,7 @@ async fn workflow_batches_multiple_photos_for_google_ai_studio_with_inline_data_
         .prevent_stray_requests();
     let broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
 
     run.assert_completed();
     run.assert_step_ran("extract-and-chunk");
@@ -320,13 +313,16 @@ async fn workflow_batches_multiple_photos_for_ollama_vision_models(app: Applicat
     let workflows = workflow::fake();
     let user = User::factory().create().await?;
 
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
+        ai_provider: AiProvider::Ollama,
+        default_model: "gemma3",
+    })
+    .await?;
+
     app.post("/decks")
         .acting_as(&user)
-        .form([
-            ("title", "Chemistry Lab Notes"),
-            ("ai_provider", "ollama"),
-            ("model_name", "gemma3"),
-        ])
+        .form([("title", "Chemistry Lab Notes")])
         .attach("photos[]", Attachment::fake_image("lab-1.png", 32, 32))
         .attach("photos[]", Attachment::fake_image("lab-2.png", 32, 32))
         .attach("photos[]", Attachment::from_data(sample_jpeg_bytes(), "lab-3.jpg"))
@@ -378,12 +374,7 @@ async fn workflow_batches_multiple_photos_for_ollama_vision_models(app: Applicat
         )
         .prevent_stray_requests();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
 
     run.assert_completed();
     run.assert_step_ran("process-photo-batch-0");
@@ -452,12 +443,7 @@ async fn workflow_fails_fatally_when_ollama_model_does_not_support_vision(app: A
         )
         .prevent_stray_requests();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
 
     run.assert_failed();
     http.assert_sent_count(1);

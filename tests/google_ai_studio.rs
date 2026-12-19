@@ -1,12 +1,12 @@
 use app::events::{DeckGenerationNotified, DeckGenerationProgressed};
 use app::models::{
-    AiProvider, Deck, DeckStatus, Flashcard, GenerationMode, QuizQuestion, QuizQuestionType, Source, SourceKind, User,
-    UserSetting,
+    AiProvider, AiSetting, Deck, DeckStatus, Flashcard, GLOBAL_AI_SETTING_SCOPE, GenerationMode, QuizQuestion,
+    QuizQuestionType, Source, SourceKind, User,
 };
 use app::services::google_ai_studio::{GoogleAiStudioError, GoogleAiStudioService};
 use app::workflows::GenerateStudyDeck;
 use laravel::http::{Method, client};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::{broadcast, workflow};
 
@@ -214,7 +214,10 @@ async fn classifies_google_ai_studio_auth_missing_model_and_rate_limit_errors(_a
 }
 
 #[laravel::test]
-async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: Application) -> laravel::Result<()> {
+async fn admins_can_save_test_preserve_and_clear_global_ai_settings_and_users_are_forbidden(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().admin().create().await?;
     let user = User::factory().create().await?;
     let http = client::fake()
         .with(
@@ -231,8 +234,52 @@ async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: A
         )
         .prevent_stray_requests();
 
+    // Regular users cannot view, update, probe, or clear global AI settings...
+    app.get("/admin/ai-settings").acting_as(&user).await.assert_forbidden();
+    app.put("/admin/ai-settings")
+        .acting_as(&user)
+        .form([
+            ("ai_provider", "google_ai_studio"),
+            ("ollama_base_url", "http://localhost:11434"),
+            ("default_model", "llama3.2"),
+            ("google_ai_default_model", "gemini-2.5-flash"),
+        ])
+        .await
+        .assert_forbidden();
+    app.get("/admin/ai-settings/ollama-models")
+        .acting_as(&user)
+        .await
+        .assert_forbidden();
+    app.post("/admin/ai-settings/google-ai-models")
+        .acting_as(&user)
+        .json(json!({ "api_key": null }))
+        .await
+        .assert_forbidden();
+    app.delete("/admin/ai-settings/cache")
+        .acting_as(&user)
+        .await
+        .assert_forbidden();
+
+    // User settings page hides all AI model/provider props and rejects PUT /settings...
+    app.get("/settings")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Settings/Edit")
+        .missing("ai_provider")
+        .missing("default_model")
+        .missing("google_ai_default_model")
+        .missing("google_api_key_preview")
+        .missing("token_cache_stats");
+
     app.put("/settings")
         .acting_as(&user)
+        .form([("ai_provider", "ollama")])
+        .await
+        .assert_status(405);
+
+    app.put("/admin/ai-settings")
+        .acting_as(&admin)
         .form([
             ("ai_provider", "google_ai_studio"),
             ("ollama_base_url", "http://localhost:11434"),
@@ -241,18 +288,18 @@ async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: A
             ("google_ai_api_key", "AIzaSecretKey9876"),
         ])
         .await
-        .assert_redirect_to("/settings");
+        .assert_redirect_to("/admin/ai-settings");
 
-    let resolved = UserSetting::resolved_for_user(user.id).await?;
+    let resolved = AiSetting::resolved().await?;
     assert_eq!(resolved.ai_provider, AiProvider::GoogleAiStudio);
     assert_eq!(resolved.google_ai_default_model, "gemini-2.5-flash");
     assert_eq!(resolved.google_ai_api_key.as_deref(), Some("AIzaSecretKey9876"));
     assert!(resolved.has_saved_google_api_key);
 
-    // Settings page masks the API key, defers provider probing, and never exposes raw plaintext...
-    let settings_page = app.get("/settings").acting_as(&user).await.assert_inertia();
+    // Admin AI settings page masks the API key, defers provider probing, and never exposes raw plaintext...
+    let settings_page = app.get("/admin/ai-settings").acting_as(&admin).await.assert_inertia();
     settings_page
-        .component("Settings/Edit")
+        .component("Admin/AiSettings")
         .equals("ai_provider", "google_ai_studio")
         .equals("has_saved_google_api_key", true)
         .equals("google_api_key_preview", "AIza••••9876")
@@ -266,9 +313,9 @@ async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: A
         .equals("provider_status.google_connected", true)
         .has_count("provider_status.google_models", 1);
 
-    // Health endpoint can verify using the user's saved encrypted key...
-    app.post("/settings/google-ai-models")
-        .acting_as(&user)
+    // Admin health endpoint can verify using the saved encrypted global key...
+    app.post("/admin/ai-settings/google-ai-models")
+        .acting_as(&admin)
         .json(json!({ "api_key": null }))
         .await
         .assert_ok()
@@ -279,8 +326,8 @@ async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: A
         }));
 
     // Updating settings with blank API key preserves the saved key...
-    app.put("/settings")
-        .acting_as(&user)
+    app.put("/admin/ai-settings")
+        .acting_as(&admin)
         .form([
             ("ai_provider", "google_ai_studio"),
             ("ollama_base_url", "http://localhost:11434"),
@@ -289,15 +336,15 @@ async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: A
             ("google_ai_api_key", ""),
         ])
         .await
-        .assert_redirect_to("/settings");
+        .assert_redirect_to("/admin/ai-settings");
 
-    let preserved = UserSetting::resolved_for_user(user.id).await?;
+    let preserved = AiSetting::resolved().await?;
     assert_eq!(preserved.google_ai_default_model, "gemini-2.5-pro");
     assert_eq!(preserved.google_ai_api_key.as_deref(), Some("AIzaSecretKey9876"));
 
     // Clearing removes the saved key...
-    app.put("/settings")
-        .acting_as(&user)
+    app.put("/admin/ai-settings")
+        .acting_as(&admin)
         .json(json!({
             "ai_provider": "ollama",
             "ollama_base_url": "http://localhost:11434",
@@ -306,9 +353,9 @@ async fn users_can_save_test_preserve_and_clear_google_ai_studio_settings(app: A
             "clear_google_api_key": true
         }))
         .await
-        .assert_redirect_to("/settings");
+        .assert_redirect_to("/admin/ai-settings");
 
-    let cleared = UserSetting::resolved_for_user(user.id).await?;
+    let cleared = AiSetting::resolved().await?;
     assert_eq!(cleared.ai_provider, AiProvider::Ollama);
     assert!(!cleared.has_saved_google_api_key);
 
@@ -324,33 +371,38 @@ async fn workflow_generates_deck_with_google_ai_studio_and_validates_missing_key
     let user = User::factory().create().await?;
     let workflows = workflow::fake();
 
-    // Without a key configured, selecting Google AI Studio is rejected cleanly...
+    let mut setting = create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
+        ai_provider: AiProvider::GoogleAiStudio,
+        google_ai_default_model: "gemini-2.5-flash",
+    })
+    .await?;
+
+    // Without a key configured, deck creation fails cleanly even if client tries to inject provider/model...
     app.post("/decks")
         .acting_as(&user)
         .from("/decks/create")
         .form([
             ("title", "Cloud Deck Without Key"),
-            ("ai_provider", "google_ai_studio"),
-            ("model_name", "gemini-2.5-flash"),
+            ("ai_provider", "ollama"),
+            ("model_name", "llama3.2"),
             ("raw_notes", "Some study notes"),
         ])
         .await
         .assert_invalid(&["ai_provider"]);
 
-    create!(UserSetting {
-        user: &user,
-        ai_provider: AiProvider::GoogleAiStudio,
+    update!(setting {
         google_ai_api_key: Some("AIzaWorkflowKey42".to_owned()),
-        google_ai_default_model: "gemini-2.5-flash",
     })
     .await?;
 
+    // Regular user deck creation always uses global AI settings and ignores client-supplied overrides...
     app.post("/decks")
         .acting_as(&user)
         .form([
             ("title", "Operating Systems"),
-            ("ai_provider", "google_ai_studio"),
-            ("model_name", "gemini-2.5-flash"),
+            ("ai_provider", "ollama"),
+            ("model_name", "llama3.2"),
             (
                 "raw_notes",
                 "Paging divides virtual memory into fixed-size pages mapped to physical frames.",
@@ -406,12 +458,7 @@ async fn workflow_generates_deck_with_google_ai_studio_and_validates_missing_key
         .prevent_stray_requests();
     let broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
 
     run.assert_completed();
     run.assert_step_ran("extract-and-chunk");
@@ -448,8 +495,8 @@ async fn workflow_generates_deck_with_google_ai_studio_and_validates_missing_key
 #[laravel::test]
 async fn streams_quiz_explanation_deltas_from_google_ai_studio_sse(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaStreamKey99".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -503,11 +550,18 @@ async fn streams_quiz_explanation_deltas_from_google_ai_studio_sse(app: Applicat
 }
 
 #[laravel::test]
-async fn google_ai_health_endpoint_requires_authentication(app: Application) -> laravel::Result<()> {
-    app.post("/settings/google-ai-models")
+async fn google_ai_health_endpoint_requires_authentication_and_admin_role(app: Application) -> laravel::Result<()> {
+    app.post("/admin/ai-settings/google-ai-models")
         .json(json!({ "api_key": "AIzaKey" }))
         .await
         .assert_unauthorized();
+
+    let regular = User::factory().create().await?;
+    app.post("/admin/ai-settings/google-ai-models")
+        .acting_as(&regular)
+        .json(json!({ "api_key": "AIzaKey" }))
+        .await
+        .assert_forbidden();
 
     Ok(())
 }
@@ -525,7 +579,13 @@ async fn google_ai_schema_allows_uncapped_items_and_deduplicates_within_chunk(
     assert!(quiz_schema.get("maxItems").is_none());
     assert_eq!(
         quiz_schema["items"]["properties"]["question_type"]["enum"],
-        json!(["single_choice", "multiple_select", "true_false", "matching"])
+        json!([
+            "single_choice",
+            "multiple_select",
+            "true_false",
+            "matching",
+            "short_answer"
+        ])
     );
     assert_eq!(quiz_schema["items"]["properties"]["options"]["maxItems"], 6);
     assert_eq!(quiz_schema["items"]["properties"]["correct_indices"]["maxItems"], 6);
@@ -717,8 +777,8 @@ async fn google_ai_supports_flashcards_only_and_quiz_only_modes(_app: Applicatio
 #[laravel::test]
 async fn google_ai_supports_multi_type_quiz_generation_and_explanations(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaMultiTypeKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -903,8 +963,8 @@ async fn retries_transient_google_ai_rate_limit_and_succeeds(_app: Application) 
 #[laravel::test]
 async fn quiz_explanation_returns_422_when_google_api_key_is_missing(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_default_model: "gemini-2.5-flash",
     })
@@ -971,8 +1031,8 @@ async fn classifies_google_ai_studio_high_demand_503_errors(app: Application) ->
     ));
 
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaExplainKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -1003,8 +1063,8 @@ async fn classifies_google_ai_studio_high_demand_503_errors(app: Application) ->
 #[laravel::test]
 async fn workflow_broadcasts_high_demand_notices_on_retry_and_failure(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaWorkflowKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
@@ -1040,12 +1100,7 @@ async fn workflow_broadcasts_high_demand_notices_on_retry_and_failure(app: Appli
         .prevent_stray_requests();
     let broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
     run.assert_retrying("process-chunk-0");
 
     let during_retry = Deck::find_or_fail(deck.id).await?;
@@ -1092,17 +1147,20 @@ async fn workflow_broadcasts_high_demand_notices_on_retry_and_failure(app: Appli
 }
 
 #[laravel::test]
-async fn decks_create_surfaces_provider_api_error_in_deferred_provider_models(app: Application) -> laravel::Result<()> {
+async fn decks_create_hides_provider_models_and_admin_ai_settings_surfaces_provider_api_error(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().admin().create().await?;
     let user = User::factory().create().await?;
-    create!(UserSetting {
-        user: &user,
+    create!(AiSetting {
+        scope: GLOBAL_AI_SETTING_SCOPE,
         ai_provider: AiProvider::GoogleAiStudio,
         google_ai_api_key: Some("AIzaCreateKey".to_owned()),
         google_ai_default_model: "gemini-2.5-flash",
     })
     .await?;
 
-    let _http = client::fake()
+    let http = client::fake()
         .with(
             "https://generativelanguage.googleapis.com/v1beta/models*",
             client::response().status(503).json(json!({
@@ -1115,14 +1173,27 @@ async fn decks_create_surfaces_provider_api_error_in_deferred_provider_models(ap
         )
         .prevent_stray_requests();
 
-    let page = app.get("/decks/create").acting_as(&user).await.assert_inertia();
-    page.component("Decks/Create").deferred("default", &["provider_models"]);
+    app.get("/decks/create")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .component("Decks/Create")
+        .equals("ai_configured", true)
+        .missing("default_provider")
+        .missing("default_model")
+        .missing("provider_models");
+
+    http.assert_sent_count(0);
+
+    let page = app.get("/admin/ai-settings").acting_as(&admin).await.assert_inertia();
+    page.component("Admin/AiSettings")
+        .deferred("default", &["provider_status"]);
 
     page.load_deferred_props()
         .await
-        .equals("provider_models.provider", "google_ai_studio")
-        .has_count("provider_models.google_models", 0)
-        .satisfies("provider_models.error", |msg: String| {
+        .equals("provider_status.google_connected", false)
+        .has_count("provider_status.google_models", 0)
+        .satisfies("provider_status.google_connection_error", |msg: String| {
             msg.to_ascii_lowercase().contains("high demand")
         });
 

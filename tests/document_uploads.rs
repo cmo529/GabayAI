@@ -307,12 +307,7 @@ async fn docx_extraction_parses_paragraphs_tables_footnotes_and_runs_workflow(ap
         .prevent_stray_requests();
     let _broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
     run.assert_completed();
 
     http.assert_sent(|req| {
@@ -407,12 +402,7 @@ async fn pptx_extraction_preserves_slide_order_tables_notes_and_runs_workflow(ap
         .prevent_stray_requests();
     let _broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
     run.assert_completed();
 
     http.assert_sent(|req| {
@@ -490,12 +480,7 @@ async fn legacy_ppt_extraction_reads_ole2_records_excludes_master_and_falls_back
         .prevent_stray_requests();
     let _broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
     run.assert_completed();
 
     http.assert_sent(|req| {
@@ -543,12 +528,7 @@ async fn corrupt_office_documents_fail_extraction_and_mark_deck_failed(app: Appl
 
     let _broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
     run.assert_failed();
 
     let refreshed = Deck::find_or_fail(deck.id).await?;
@@ -571,4 +551,46 @@ fn chunk_normalized_text_handles_multibyte_utf8_and_overlap() {
         assert_eq!(chunk.char_count, chunk.content.chars().count());
         assert!(chunk.char_count <= 450);
     }
+}
+
+#[test]
+fn page_section_headers_are_preserved_while_page_number_boilerplate_is_stripped() {
+    let parser = DocumentParserService::new();
+    let raw = concat!(
+        "Page 1:\n",
+        "Digital Systems Overview\n",
+        "Page 1 of 10\n\n",
+        "Page 2:\n",
+        "FPGA Architecture\n",
+        "Page 2\n"
+    );
+
+    let normalized = parser
+        .extract_text_from_bytes(SourceKind::Txt, raw.as_bytes())
+        .expect("normalized text");
+
+    assert!(normalized.contains("Page 1:\nDigital Systems Overview"));
+    assert!(normalized.contains("Page 2:\nFPGA Architecture"));
+    assert!(!normalized.contains("Page 1 of 10"));
+    assert!(!normalized.ends_with("Page 2"));
+}
+
+#[test]
+fn fill_in_the_blank_underscores_are_preserved_while_standalone_dividers_and_dot_leaders_are_stripped() {
+    let parser = DocumentParserService::new();
+    let raw = concat!(
+        "Chapter 1 ............. 12\n",
+        "________\n",
+        "Software tools are collectively called ________.\n",
+        "In a digital system, data processing is called the ____________."
+    );
+
+    let normalized = parser
+        .extract_text_from_bytes(SourceKind::Txt, raw.as_bytes())
+        .expect("normalized text");
+
+    assert!(normalized.contains("Chapter 1 12"));
+    assert!(!normalized.contains("\n________\n"));
+    assert!(normalized.contains("collectively called ________."));
+    assert!(normalized.contains("called the ________."));
 }

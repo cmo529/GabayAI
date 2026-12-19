@@ -137,7 +137,13 @@ async fn ollama_schema_allows_uncapped_items_in_single_chunk(_app: Application) 
     assert!(quiz_schema.get("maxItems").is_none());
     assert_eq!(
         quiz_schema["items"]["properties"]["question_type"]["enum"],
-        json!(["single_choice", "multiple_select", "true_false", "matching"])
+        json!([
+            "single_choice",
+            "multiple_select",
+            "true_false",
+            "matching",
+            "short_answer"
+        ])
     );
     assert_eq!(quiz_schema["items"]["properties"]["options"]["maxItems"], 6);
     assert_eq!(quiz_schema["items"]["properties"]["correct_indices"]["maxItems"], 6);

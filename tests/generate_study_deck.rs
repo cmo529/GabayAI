@@ -18,7 +18,6 @@ async fn creating_a_deck_starts_the_durable_workflow(app: Application) -> larave
         .acting_as(&user)
         .form([
             ("title", "Rust Async Internals"),
-            ("model_name", "llama3.2"),
             (
                 "raw_notes",
                 "Tokio uses a work-stealing multi-threaded scheduler for async tasks.",
@@ -83,12 +82,7 @@ async fn workflow_processes_chunks_persists_items_and_broadcasts_progress(app: A
 
     let broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
 
     run.assert_completed();
     run.assert_step_ran("extract-and-chunk");
@@ -253,12 +247,7 @@ async fn workflow_persists_uncapped_multi_chunk_items_and_deduplicates_overlaps(
         )
         .prevent_stray_requests();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
 
     run.assert_completed();
     run.assert_step_ran("process-chunk-0");
@@ -296,11 +285,7 @@ async fn creating_a_deck_saves_generation_mode_and_workflow_respects_single_mode
     // Default generation_mode when omitted is Both
     app.post("/decks")
         .acting_as(&user)
-        .form([
-            ("title", "Default Both Deck"),
-            ("model_name", "llama3.2"),
-            ("raw_notes", "Some notes for both."),
-        ])
+        .form([("title", "Default Both Deck"), ("raw_notes", "Some notes for both.")])
         .await
         .assert_redirect();
 
@@ -314,7 +299,6 @@ async fn creating_a_deck_saves_generation_mode_and_workflow_respects_single_mode
         .acting_as(&user)
         .form([
             ("title", "Cards Only Deck"),
-            ("model_name", "llama3.2"),
             ("generation_mode", "flashcards_only"),
             ("raw_notes", "Notes for flashcards only."),
         ])
@@ -331,7 +315,6 @@ async fn creating_a_deck_saves_generation_mode_and_workflow_respects_single_mode
         .acting_as(&user)
         .form([
             ("title", "Quiz Only Deck"),
-            ("model_name", "llama3.2"),
             ("generation_mode", "quiz_only"),
             ("raw_notes", "Notes for quiz only."),
         ])
@@ -365,12 +348,7 @@ async fn creating_a_deck_saves_generation_mode_and_workflow_respects_single_mode
         )
         .prevent_stray_requests();
 
-    let cards_run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: cards_deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let cards_run = app.workflow(GenerateStudyDeck::new(cards_deck.id, user.id)).await;
     cards_run.assert_completed();
 
     cards_http.assert_sent(|req| {
@@ -413,12 +391,7 @@ async fn creating_a_deck_saves_generation_mode_and_workflow_respects_single_mode
         )
         .prevent_stray_requests();
 
-    let quiz_run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: quiz_deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let quiz_run = app.workflow(GenerateStudyDeck::new(quiz_deck.id, user.id)).await;
     quiz_run.assert_completed();
 
     quiz_http.assert_sent(|req| {
@@ -508,12 +481,7 @@ async fn workflow_persists_multi_type_quiz_questions(app: Application) -> larave
         .prevent_stray_requests();
     let _broadcasts = broadcast::fake();
 
-    let run = app
-        .workflow(GenerateStudyDeck {
-            deck_id: deck.id,
-            user_id: user.id,
-        })
-        .await;
+    let run = app.workflow(GenerateStudyDeck::new(deck.id, user.id)).await;
     run.assert_completed();
 
     let questions = QuizQuestion::query()
@@ -545,10 +513,7 @@ async fn workflow_persists_multi_type_quiz_questions(app: Application) -> larave
 #[laravel::test]
 async fn workflow_broadcasts_slow_generation_notice_when_threshold_elapsed(_app: Application) -> laravel::Result<()> {
     let broadcasts = broadcast::fake();
-    let workflow = GenerateStudyDeck {
-        deck_id: 42,
-        user_id: 7,
-    };
+    let workflow = GenerateStudyDeck::new(42, 7);
 
     let result = workflow
         .run_with_slow_notice_after(
