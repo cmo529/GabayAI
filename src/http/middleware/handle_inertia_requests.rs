@@ -20,4 +20,17 @@ impl inertia::Middleware for HandleInertiaRequests {
     fn error_page(&self) -> Option<&str> {
         Some("Error")
     }
+
+    fn configure(&self, config: inertia::Config) -> inertia::Config {
+        // Inertia v3 history encryption relies on window.crypto.subtle, which browsers disable on
+        // plain-HTTP LAN/ZeroTier origins and leaves Inertia's page-history queue unresolved.
+        let uses_https = laravel::config()
+            .app
+            .url
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("https://");
+
+        config.encrypt_history(uses_https)
+    }
 }
