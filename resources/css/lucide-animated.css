@@ -1411,6 +1411,37 @@
     animation: la-pop 320ms var(--la-spring);
 }
 
+.la-volume-2 .la-wave-1,
+.la-volume-2 .la-wave-2 {
+    transition:
+        transform 260ms var(--la-spring),
+        opacity 220ms var(--la-ease);
+}
+
+:is(a:hover, a:focus-visible, button:not(:disabled):hover, button:not(:disabled):focus-visible, .la-trigger:hover)
+    .la-volume-2
+    .la-wave-1,
+.la-volume-2:hover .la-wave-1,
+.la-volume-2[data-animate='true'] .la-wave-1 {
+    transform: translateX(1px);
+}
+
+:is(a:hover, a:focus-visible, button:not(:disabled):hover, button:not(:disabled):focus-visible, .la-trigger:hover)
+    .la-volume-2
+    .la-wave-2,
+.la-volume-2:hover .la-wave-2,
+.la-volume-2[data-animate='true'] .la-wave-2 {
+    transform: translateX(2px);
+}
+
+:is(a:hover, a:focus-visible, button:not(:disabled):hover, button:not(:disabled):focus-visible, .la-trigger:hover)
+    .la-volume-x
+    .la-part,
+.la-volume-x:hover .la-part,
+.la-volume-x[data-animate='true'] .la-part {
+    transform: scale(1.1);
+}
+
 @media (prefers-reduced-motion: reduce) {
     .lucide-animated,
     .lucide-animated * {

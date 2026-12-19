@@ -2,6 +2,7 @@
 import { Check, ChevronsUpDown, Loader2, Plus, Tag, X } from '@/components/icons';
 import { computed, onMounted, ref, watch } from 'vue';
 
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
     Combobox,
@@ -9,7 +10,6 @@ import {
     ComboboxGroup,
     ComboboxInput,
     ComboboxItem,
-    ComboboxItemIndicator,
     ComboboxList,
     ComboboxSeparator,
     ComboboxTrigger,
@@ -22,7 +22,7 @@ import type { TagSummary } from '@/types/gabay';
 
 const props = withDefaults(
     defineProps<{
-        modelValue: number | null;
+        modelValue: number[];
         tags: TagSummary[];
         id?: string;
         placeholder?: string;
@@ -32,7 +32,7 @@ const props = withDefaults(
     }>(),
     {
         id: undefined,
-        placeholder: 'Select or create a tag…',
+        placeholder: 'Select or create tags…',
         disabled: false,
         invalid: false,
         inDialog: false,
@@ -40,7 +40,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-    'update:modelValue': [value: number | null];
+    'update:modelValue': [value: number[]];
     created: [tag: TagSummary];
 }>();
 
@@ -63,7 +63,18 @@ const sortedTags = computed(() =>
     [...props.tags].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
 );
 
-const selectedTag = computed(() => props.tags.find((tag) => tag.id === props.modelValue) ?? null);
+const selectedTags = computed(() => {
+    const byId = new Map(props.tags.map((tag) => [tag.id, tag]));
+    return props.modelValue.map((id) => byId.get(id)).filter((tag): tag is TagSummary => Boolean(tag));
+});
+
+const triggerSummary = computed(() => {
+    if (selectedTags.value.length === 0) return null;
+    if (selectedTags.value.length <= 2) {
+        return selectedTags.value.map((tag) => tag.name).join(', ');
+    }
+    return `${selectedTags.value.length} tags selected`;
+});
 
 const cleanedQuery = computed(() => searchQuery.value.trim().replace(/\s+/g, ' '));
 
@@ -92,13 +103,31 @@ watch(open, (isOpen) => {
     }
 });
 
-function selectTag(tagId: number): void {
-    emit('update:modelValue', tagId);
-    open.value = false;
+function isSelected(tagId: number): boolean {
+    return props.modelValue.includes(tagId);
+}
+
+function toggleTag(tagId: number): void {
+    if (isSelected(tagId)) {
+        emit(
+            'update:modelValue',
+            props.modelValue.filter((id) => id !== tagId),
+        );
+    } else {
+        emit('update:modelValue', [...props.modelValue, tagId]);
+    }
+}
+
+function removeTag(tagId: number): void {
+    if (props.disabled) return;
+    emit(
+        'update:modelValue',
+        props.modelValue.filter((id) => id !== tagId),
+    );
 }
 
 function clearSelection(): void {
-    emit('update:modelValue', null);
+    emit('update:modelValue', []);
     open.value = false;
 }
 
@@ -129,8 +158,10 @@ async function handleCreateTag(): Promise<void> {
 
         const payload = (await response.json()) as { tag: TagSummary; created: boolean };
         emit('created', payload.tag);
-        emit('update:modelValue', payload.tag.id);
-        open.value = false;
+        if (!isSelected(payload.tag.id)) {
+            emit('update:modelValue', [...props.modelValue, payload.tag.id]);
+        }
+        searchQuery.value = '';
     } catch (err) {
         const message = parseUnknownErrorMessage(err, 'Could not create tag.');
         createError.value = message;
@@ -142,10 +173,9 @@ async function handleCreateTag(): Promise<void> {
 </script>
 
 <template>
-    <div ref="rootRef" class="w-full">
+    <div ref="rootRef" class="flex w-full flex-col gap-1.5">
         <Combobox
             v-model:open="open"
-            :model-value="props.modelValue ?? undefined"
             :ignore-filter="true"
             :reset-search-term-on-blur="false"
             :reset-search-term-on-select="false"
@@ -165,7 +195,7 @@ async function handleCreateTag(): Promise<void> {
                     >
                         <span class="flex min-w-0 items-center gap-2 truncate">
                             <Tag class="size-3.5 shrink-0 text-muted-foreground" />
-                            <span v-if="selectedTag" class="truncate text-foreground">{{ selectedTag.name }}</span>
+                            <span v-if="triggerSummary" class="truncate text-foreground">{{ triggerSummary }}</span>
                             <span v-else class="truncate text-muted-foreground">{{ props.placeholder }}</span>
                         </span>
                         <ChevronsUpDown class="size-4 shrink-0 opacity-50" />
@@ -182,21 +212,19 @@ async function handleCreateTag(): Promise<void> {
                             v-for="tag in filteredTags"
                             :key="tag.id"
                             :value="tag.id"
-                            @select.prevent="selectTag(tag.id)"
+                            @select.prevent="toggleTag(tag.id)"
                         >
                             <Tag class="size-3.5 shrink-0 text-muted-foreground" />
                             <span class="min-w-0 flex-1 truncate">{{ tag.name }}</span>
                             <span v-if="tag.decks_count > 0" class="font-mono text-[11px] text-muted-foreground">
                                 {{ tag.decks_count }}
                             </span>
-                            <ComboboxItemIndicator v-if="props.modelValue === tag.id">
-                                <Check class="size-4 text-primary" />
-                            </ComboboxItemIndicator>
+                            <Check v-if="isSelected(tag.id)" class="size-4 text-primary" />
                         </ComboboxItem>
                     </ComboboxGroup>
 
                     <ComboboxSeparator
-                        v-if="filteredTags.length > 0 && (canCreate || (props.modelValue !== null && !cleanedQuery))"
+                        v-if="filteredTags.length > 0 && (canCreate || (props.modelValue.length > 0 && !cleanedQuery))"
                     />
 
                     <ComboboxGroup v-if="canCreate">
@@ -209,10 +237,10 @@ async function handleCreateTag(): Promise<void> {
                         </ComboboxItem>
                     </ComboboxGroup>
 
-                    <ComboboxGroup v-if="props.modelValue !== null && !cleanedQuery">
+                    <ComboboxGroup v-if="props.modelValue.length > 0 && !cleanedQuery">
                         <ComboboxItem value="__clear__" @select.prevent="clearSelection">
                             <X class="size-3.5 shrink-0 text-muted-foreground" />
-                            <span class="text-muted-foreground">Remove tag (Untagged)</span>
+                            <span class="text-muted-foreground">Clear all tags</span>
                         </ComboboxItem>
                     </ComboboxGroup>
 
@@ -232,5 +260,20 @@ async function handleCreateTag(): Promise<void> {
                 </p>
             </ComboboxList>
         </Combobox>
+
+        <div v-if="selectedTags.length > 0" class="flex flex-wrap items-center gap-1.5">
+            <Badge v-for="tag in selectedTags" :key="tag.id" variant="secondary" class="gap-1 pr-1 text-[11px]">
+                <span class="max-w-36 truncate">{{ tag.name }}</span>
+                <button
+                    type="button"
+                    :disabled="props.disabled"
+                    :aria-label="`Remove tag ${tag.name}`"
+                    class="rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground"
+                    @click="removeTag(tag.id)"
+                >
+                    <X class="size-3" />
+                </button>
+            </Badge>
+        </div>
     </div>
 </template>

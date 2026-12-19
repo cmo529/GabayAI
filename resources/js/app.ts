@@ -9,6 +9,7 @@ import { createApp, h } from 'vue';
 
 import AppLayout from './layouts/AppLayout.vue';
 import { readBroadcastCsrfHeaders } from './lib/csrf';
+import { registerServiceWorker } from './lib/pwa';
 
 const configuredReverbHost = import.meta.env.VITE_REVERB_HOST?.trim();
 const browserHostname = typeof window !== 'undefined' ? window.location.hostname : undefined;
@@ -51,7 +52,7 @@ void createInertiaApp({
     },
     live: liveEcho(),
     layout: (name) => {
-        if (name === 'Error') {
+        if (name === 'Error' || name.startsWith('Auth/') || name === 'Decks/Print') {
             return null;
         }
         if (name === 'Study/Show' || name === 'Quiz/Show') {
@@ -72,3 +73,5 @@ if (import.meta.env.DEV && typeof document !== 'undefined') {
         router.reload();
     });
 }
+
+void registerServiceWorker();

@@ -32,6 +32,20 @@ export const AlertTriangle = createAnimatedIcon('AlertTriangle', 'la-alert-circl
     },
 ]);
 
+export const Archive = createAnimatedIcon('Archive', 'la-part', [
+    { tag: 'rect', attrs: { width: '20', height: '5', x: '2', y: '3', rx: '1', key: 'arch-1' } },
+    { tag: 'path', attrs: { d: 'M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8', key: 'arch-2' } },
+    { tag: 'path', attrs: { d: 'M10 12h4', key: 'arch-3' } },
+]);
+
+export const ArchiveRestore = createAnimatedIcon('ArchiveRestore', 'la-part', [
+    { tag: 'rect', attrs: { width: '20', height: '5', x: '2', y: '3', rx: '1', key: 'archr-1' } },
+    { tag: 'path', attrs: { d: 'M4 8v11a2 2 0 0 0 2 2h2', key: 'archr-2' } },
+    { tag: 'path', attrs: { d: 'M20 8v11a2 2 0 0 1-2 2h-2', key: 'archr-3' } },
+    { tag: 'path', attrs: { d: 'm9 15 3-3 3 3', key: 'archr-4' } },
+    { tag: 'path', attrs: { d: 'M12 12v9', key: 'archr-5' } },
+]);
+
 export const ArrowLeft = createAnimatedIcon('ArrowLeft', 'la-arrow-left', [
     {
         tag: 'g',
@@ -43,6 +57,13 @@ export const ArrowLeft = createAnimatedIcon('ArrowLeft', 'la-arrow-left', [
     },
 ]);
 
+export const ArrowLeftRight = createAnimatedIcon('ArrowLeftRight', 'la-part', [
+    { tag: 'path', attrs: { d: 'M8 3 4 7l4 4', key: 'alr-1' } },
+    { tag: 'path', attrs: { d: 'M4 7h16', key: 'alr-2' } },
+    { tag: 'path', attrs: { d: 'm16 21 4-4-4-4', key: 'alr-3' } },
+    { tag: 'path', attrs: { d: 'M20 17H4', key: 'alr-4' } },
+]);
+
 export const ArrowRight = createAnimatedIcon('ArrowRight', 'la-arrow-right', [
     {
         tag: 'g',
@@ -52,6 +73,17 @@ export const ArrowRight = createAnimatedIcon('ArrowRight', 'la-arrow-right', [
             { tag: 'path', attrs: { d: 'm12 5 7 7-7 7', key: 'xquz4c' } },
         ],
     },
+]);
+
+export const BarChart3 = createAnimatedIcon('BarChart3', 'la-part', [
+    { tag: 'path', attrs: { d: 'M3 3v18h18', key: 'bc-1' } },
+    { tag: 'path', attrs: { d: 'M18 17V9', key: 'bc-2' } },
+    { tag: 'path', attrs: { d: 'M13 17V5', key: 'bc-3' } },
+    { tag: 'path', attrs: { d: 'M8 17v-3', key: 'bc-4' } },
+]);
+
+export const Bookmark = createAnimatedIcon('Bookmark', 'la-part', [
+    { tag: 'path', attrs: { d: 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z', key: 'bm-1' } },
 ]);
 
 export const BookOpen = createAnimatedIcon('BookOpen', 'la-book-open', [
@@ -101,6 +133,10 @@ export const ChevronDown = createAnimatedIcon('ChevronDown', 'la-chevron-down', 
     { tag: 'path', attrs: { class: 'la-part', d: 'm6 9 6 6 6-6', key: 'qrunsl' } },
 ]);
 
+export const ChevronLeft = createAnimatedIcon('ChevronLeft', 'la-chevron-left', [
+    { tag: 'path', attrs: { class: 'la-part', d: 'm15 18-6-6 6-6', key: '1wnfg3' } },
+]);
+
 export const ChevronRight = createAnimatedIcon('ChevronRight', 'la-chevron-right', [
     { tag: 'path', attrs: { class: 'la-part', d: 'm9 18 6-6-6-6', key: 'mthhwq' } },
 ]);
@@ -128,6 +164,18 @@ export const Cloud = createAnimatedIcon('Cloud', 'la-cloud', [
     {
         tag: 'path',
         attrs: { class: 'la-part', d: 'M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9', key: '1dankx' },
+    },
+]);
+
+export const Copy = createAnimatedIcon('Copy', 'la-copy', [
+    { tag: 'rect', attrs: { width: '14', height: '14', x: '8', y: '8', rx: '2', ry: '2', key: 'copy-rect' } },
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-part',
+            d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2',
+            key: 'copy-back',
+        },
     },
 ]);
 
@@ -240,6 +288,16 @@ export const FileUp = createAnimatedIcon('FileUp', 'la-file-up', [
     },
 ]);
 
+export const Flame = createAnimatedIcon('Flame', 'la-part', [
+    {
+        tag: 'path',
+        attrs: {
+            d: 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z',
+            key: 'flm-1',
+        },
+    },
+]);
+
 export const Folder = createAnimatedIcon('Folder', 'la-folder', [
     {
         tag: 'path',
@@ -249,6 +307,15 @@ export const Folder = createAnimatedIcon('Folder', 'la-folder', [
             key: '10t7t0',
         },
     },
+]);
+
+export const Globe = createAnimatedIcon('Globe', 'la-globe', [
+    { tag: 'circle', attrs: { cx: '12', cy: '12', r: '10', key: 'globe-outer' } },
+    {
+        tag: 'path',
+        attrs: { class: 'la-part', d: 'M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20', key: 'globe-meridian' },
+    },
+    { tag: 'path', attrs: { d: 'M2 12h20', key: 'globe-equator' } },
 ]);
 
 export const HelpCircle = createAnimatedIcon('HelpCircle', 'la-help-circle', [
@@ -335,8 +402,54 @@ export const LayoutGrid = createAnimatedIcon('LayoutGrid', 'la-layout-grid', [
     { tag: 'rect', attrs: { width: '7', height: '7', x: '3', y: '14', rx: '1', key: '1r8m2c' } },
 ]);
 
+export const Link2 = createAnimatedIcon('Link2', 'la-part', [
+    { tag: 'path', attrs: { d: 'M9 17H7A5 5 0 0 1 7 7h2', key: 'l2-1' } },
+    { tag: 'path', attrs: { d: 'M15 7h2a5 5 0 1 1 0 10h-2', key: 'l2-2' } },
+    { tag: 'line', attrs: { x1: '8', x2: '16', y1: '12', y2: '12', key: 'l2-3' } },
+]);
+
+export const Merge = createAnimatedIcon('Merge', 'la-part', [
+    { tag: 'path', attrs: { d: 'm8 6 4-4 4 4', key: 'mrg-1' } },
+    { tag: 'path', attrs: { d: 'M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22', key: 'mrg-2' } },
+    { tag: 'path', attrs: { d: 'm20 22-5-5', key: 'mrg-3' } },
+]);
+
 export const Loader2 = createAnimatedIcon('Loader2', 'la-loader', [
     { tag: 'path', attrs: { class: 'la-part', d: 'M21 12a9 9 0 1 1-6.219-8.56', key: '13zald' } },
+]);
+
+export const Lock = createAnimatedIcon('Lock', 'la-lock', [
+    { tag: 'rect', attrs: { width: '18', height: '11', x: '3', y: '11', rx: '2', ry: '2', key: 'lock-body' } },
+    { tag: 'path', attrs: { class: 'la-part', d: 'M7 11V7a5 5 0 0 1 10 0v4', key: 'lock-shackle' } },
+]);
+
+export const LogIn = createAnimatedIcon('LogIn', 'la-arrow-right', [
+    { tag: 'path', attrs: { d: 'M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4', key: 'login-door' } },
+    {
+        tag: 'g',
+        attrs: { class: 'la-arrow' },
+        children: [
+            { tag: 'path', attrs: { d: 'm10 17 5-5-5-5', key: 'login-tip' } },
+            { tag: 'line', attrs: { x1: '15', x2: '3', y1: '12', y2: '12', key: 'login-line' } },
+        ],
+    },
+]);
+
+export const LogOut = createAnimatedIcon('LogOut', 'la-arrow-right', [
+    { tag: 'path', attrs: { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', key: 'logout-door' } },
+    {
+        tag: 'g',
+        attrs: { class: 'la-arrow' },
+        children: [
+            { tag: 'path', attrs: { d: 'm16 17 5-5-5-5', key: 'logout-tip' } },
+            { tag: 'path', attrs: { d: 'M21 12H9', key: 'logout-line' } },
+        ],
+    },
+]);
+
+export const Mail = createAnimatedIcon('Mail', 'la-mail', [
+    { tag: 'rect', attrs: { width: '20', height: '16', x: '2', y: '4', rx: '2', key: 'mail-rect' } },
+    { tag: 'path', attrs: { class: 'la-part', d: 'm22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7', key: 'mail-flap' } },
 ]);
 
 export const Monitor = createAnimatedIcon('Monitor', 'la-monitor', [
@@ -463,6 +576,55 @@ export const Settings = createAnimatedIcon('Settings', 'la-settings', [
     },
 ]);
 
+export const Share2 = createAnimatedIcon('Share2', 'la-part', [
+    { tag: 'circle', attrs: { cx: '18', cy: '5', r: '3', key: 'sh2-1' } },
+    { tag: 'circle', attrs: { cx: '6', cy: '12', r: '3', key: 'sh2-2' } },
+    { tag: 'circle', attrs: { cx: '18', cy: '19', r: '3', key: 'sh2-3' } },
+    { tag: 'line', attrs: { x1: '8.59', x2: '15.42', y1: '13.51', y2: '17.49', key: 'sh2-4' } },
+    { tag: 'line', attrs: { x1: '15.41', x2: '8.59', y1: '6.51', y2: '10.49', key: 'sh2-5' } },
+]);
+
+export const Star = createAnimatedIcon('Star', 'la-part', [
+    {
+        tag: 'path',
+        attrs: {
+            d: 'M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z',
+            key: 'star-1',
+        },
+    },
+]);
+
+export const Shield = createAnimatedIcon('Shield', 'la-shield', [
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-part',
+            d: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z',
+            key: 'shield-path',
+        },
+    },
+]);
+
+export const Shuffle = createAnimatedIcon('Shuffle', 'la-part', [
+    { tag: 'path', attrs: { d: 'm18 14 4 4-4 4', key: 'shuf-1' } },
+    { tag: 'path', attrs: { d: 'm18 2 4 4-4 4', key: 'shuf-2' } },
+    { tag: 'path', attrs: { d: 'M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22', key: 'shuf-3' } },
+    { tag: 'path', attrs: { d: 'M2 6h1.972a4 4 0 0 1 3.6 2.2', key: 'shuf-4' } },
+    { tag: 'path', attrs: { d: 'M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45', key: 'shuf-5' } },
+]);
+
+export const SlidersHorizontal = createAnimatedIcon('SlidersHorizontal', 'la-part', [
+    { tag: 'line', attrs: { x1: '21', x2: '14', y1: '4', y2: '4', key: 'sh-1' } },
+    { tag: 'line', attrs: { x1: '10', x2: '3', y1: '4', y2: '4', key: 'sh-2' } },
+    { tag: 'line', attrs: { x1: '21', x2: '12', y1: '12', y2: '12', key: 'sh-3' } },
+    { tag: 'line', attrs: { x1: '8', x2: '3', y1: '12', y2: '12', key: 'sh-4' } },
+    { tag: 'line', attrs: { x1: '21', x2: '16', y1: '20', y2: '20', key: 'sh-5' } },
+    { tag: 'line', attrs: { x1: '12', x2: '3', y1: '20', y2: '20', key: 'sh-6' } },
+    { tag: 'line', attrs: { x1: '14', x2: '14', y1: '2', y2: '6', key: 'sh-7' } },
+    { tag: 'line', attrs: { x1: '8', x2: '8', y1: '10', y2: '14', key: 'sh-8' } },
+    { tag: 'line', attrs: { x1: '16', x2: '16', y1: '18', y2: '22', key: 'sh-9' } },
+]);
+
 export const Sparkles = createAnimatedIcon('Sparkles', 'la-sparkles', [
     {
         tag: 'path',
@@ -512,6 +674,12 @@ export const Tag = createAnimatedIcon('Tag', 'la-tag', [
     },
 ]);
 
+export const Timer = createAnimatedIcon('Timer', 'la-part', [
+    { tag: 'line', attrs: { x1: '10', x2: '14', y1: '2', y2: '2', key: 'tm-1' } },
+    { tag: 'line', attrs: { x1: '12', x2: '15', y1: '14', y2: '11', key: 'tm-2' } },
+    { tag: 'circle', attrs: { cx: '12', cy: '14', r: '8', key: 'tm-3' } },
+]);
+
 export const Trash2 = createAnimatedIcon('Trash2', 'la-trash', [
     {
         tag: 'g',
@@ -532,6 +700,16 @@ export const Trash2 = createAnimatedIcon('Trash2', 'la-trash', [
     },
 ]);
 
+export const TrendingUp = createAnimatedIcon('TrendingUp', 'la-part', [
+    { tag: 'path', attrs: { d: 'm22 7-8.5 8.5-5-5L2 17', key: 'tup-1' } },
+    { tag: 'path', attrs: { d: 'M16 7h6v6', key: 'tup-2' } },
+]);
+
+export const Undo2 = createAnimatedIcon('Undo2', 'la-rotate-ccw', [
+    { tag: 'path', attrs: { d: 'M9 14 4 9l5-5', key: 'u2-1' } },
+    { tag: 'path', attrs: { d: 'M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11', key: 'u2-2' } },
+]);
+
 export const Upload = createAnimatedIcon('Upload', 'la-upload', [
     {
         tag: 'g',
@@ -544,6 +722,95 @@ export const Upload = createAnimatedIcon('Upload', 'la-upload', [
     { tag: 'path', attrs: { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', key: 'ih7n3h' } },
 ]);
 
+export const User = createAnimatedIcon('User', 'la-user', [
+    { tag: 'path', attrs: { class: 'la-part', d: 'M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2', key: 'user-body' } },
+    { tag: 'circle', attrs: { cx: '12', cy: '7', r: '4', key: 'user-head' } },
+]);
+
+export const UserPlus = createAnimatedIcon('UserPlus', 'la-user-plus', [
+    { tag: 'path', attrs: { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', key: 'up-body' } },
+    { tag: 'circle', attrs: { cx: '9', cy: '7', r: '4', key: 'up-head' } },
+    { tag: 'line', attrs: { x1: '19', x2: '19', y1: '8', y2: '14', key: 'up-v' } },
+    { tag: 'line', attrs: { x1: '22', x2: '16', y1: '11', y2: '11', key: 'up-h' } },
+]);
+
+export const Users = createAnimatedIcon('Users', 'la-users', [
+    { tag: 'path', attrs: { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', key: 'users-body' } },
+    { tag: 'circle', attrs: { cx: '9', cy: '7', r: '4', key: 'users-head' } },
+    { tag: 'path', attrs: { d: 'M22 21v-2a4 4 0 0 0-3-3.87', key: 'users-body2' } },
+    { tag: 'path', attrs: { d: 'M16 3.13a4 4 0 0 1 0 7.75', key: 'users-head2' } },
+]);
+
+export const Volume2 = createAnimatedIcon('Volume2', 'la-volume-2', [
+    {
+        tag: 'path',
+        attrs: {
+            d: 'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z',
+            key: 'vol-body-on',
+        },
+    },
+    { tag: 'path', attrs: { class: 'la-wave-1', d: 'M16 9a5 5 0 0 1 0 6', key: 'vol-wave-1' } },
+    { tag: 'path', attrs: { class: 'la-wave-2', d: 'M19.364 18.364a9 9 0 0 0 0-12.728', key: 'vol-wave-2' } },
+]);
+
+export const VolumeX = createAnimatedIcon('VolumeX', 'la-volume-x', [
+    {
+        tag: 'path',
+        attrs: {
+            d: 'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z',
+            key: 'vol-body-off',
+        },
+    },
+    {
+        tag: 'g',
+        attrs: { class: 'la-part' },
+        children: [
+            { tag: 'line', attrs: { x1: '22', x2: '16', y1: '9', y2: '15', key: 'vol-mute-1' } },
+            { tag: 'line', attrs: { x1: '16', x2: '22', y1: '9', y2: '15', key: 'vol-mute-2' } },
+        ],
+    },
+]);
+
+export const MessageSquare = createAnimatedIcon('MessageSquare', 'la-message-square', [
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-stroke-1',
+            d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+            pathLength: 1,
+            key: 'ms1',
+        },
+    },
+]);
+
+export const Plug = createAnimatedIcon('Plug', 'la-plug', [
+    { tag: 'path', attrs: { class: 'la-stroke-1', d: 'M12 22v-5', pathLength: 1, key: 'pl1' } },
+    { tag: 'path', attrs: { class: 'la-stroke-1', d: 'M9 8V2', pathLength: 1, key: 'pl2' } },
+    { tag: 'path', attrs: { class: 'la-stroke-1', d: 'M15 8V2', pathLength: 1, key: 'pl3' } },
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-stroke-2',
+            d: 'M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z',
+            pathLength: 1,
+            key: 'pl4',
+        },
+    },
+]);
+
+export const Send = createAnimatedIcon('Send', 'la-send', [
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-stroke-1',
+            d: 'M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z',
+            pathLength: 1,
+            key: 'sn1',
+        },
+    },
+    { tag: 'path', attrs: { class: 'la-stroke-2', d: 'm21.854 2.147-10.94 10.939', pathLength: 1, key: 'sn2' } },
+]);
+
 export const X = createAnimatedIcon('X', 'la-x', [
     { tag: 'path', attrs: { class: 'la-stroke-1', d: 'M18 6 6 18', pathLength: 1, key: '1bl5f8' } },
     { tag: 'path', attrs: { class: 'la-stroke-2', d: 'm6 6 12 12', pathLength: 1, key: 'd8bk6v' } },
@@ -553,4 +820,61 @@ export const XCircle = createAnimatedIcon('XCircle', 'la-x-circle', [
     { tag: 'circle', attrs: { class: 'la-circle', cx: '12', cy: '12', r: '10', key: '1mglay' } },
     { tag: 'path', attrs: { class: 'la-stroke-1', d: 'm15 9-6 6', pathLength: 1, key: '1uzhvr' } },
     { tag: 'path', attrs: { class: 'la-stroke-2', d: 'm9 9 6 6', pathLength: 1, key: 'z0biqf' } },
+]);
+
+export const Printer = createAnimatedIcon('Printer', 'la-part', [
+    {
+        tag: 'path',
+        attrs: { d: 'M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2', key: 'pr-1' },
+    },
+    { tag: 'path', attrs: { d: 'M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6', key: 'pr-2' } },
+    { tag: 'rect', attrs: { x: '6', y: '14', width: '12', height: '8', rx: '1', key: 'pr-3' } },
+]);
+
+export const FileSpreadsheet = createAnimatedIcon('FileSpreadsheet', 'la-part', [
+    {
+        tag: 'path',
+        attrs: {
+            d: 'M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z',
+            key: 'fs-1',
+        },
+    },
+    { tag: 'path', attrs: { d: 'M14 2v5a1 1 0 0 0 1 1h5', key: 'fs-2' } },
+    { tag: 'path', attrs: { d: 'M8 13h2', key: 'fs-3' } },
+    { tag: 'path', attrs: { d: 'M14 13h2', key: 'fs-4' } },
+    { tag: 'path', attrs: { d: 'M8 17h2', key: 'fs-5' } },
+    { tag: 'path', attrs: { d: 'M14 17h2', key: 'fs-6' } },
+]);
+
+export const Wifi = createAnimatedIcon('Wifi', 'la-part', [
+    { tag: 'path', attrs: { d: 'M12 20h.01', key: 'wf-1' } },
+    { tag: 'path', attrs: { d: 'M2 8.82a15 15 0 0 1 20 0', key: 'wf-2' } },
+    { tag: 'path', attrs: { d: 'M5 12.859a10 10 0 0 1 14 0', key: 'wf-3' } },
+    { tag: 'path', attrs: { d: 'M8.5 16.429a5 5 0 0 1 7 0', key: 'wf-4' } },
+]);
+
+export const WifiOff = createAnimatedIcon('WifiOff', 'la-part', [
+    { tag: 'path', attrs: { d: 'M12 20h.01', key: 'wfo-1' } },
+    { tag: 'path', attrs: { d: 'M8.5 16.429a5 5 0 0 1 7 0', key: 'wfo-2' } },
+    { tag: 'path', attrs: { d: 'M5 12.859a10 10 0 0 1 5.17-2.69', key: 'wfo-3' } },
+    { tag: 'path', attrs: { d: 'M19 12.859a10 10 0 0 0-2.007-1.523', key: 'wfo-4' } },
+    { tag: 'path', attrs: { d: 'M2 8.82a15 15 0 0 1 4.177-2.643', key: 'wfo-5' } },
+    { tag: 'path', attrs: { d: 'M22 8.82a15 15 0 0 0-11.288-3.764', key: 'wfo-6' } },
+    { tag: 'path', attrs: { d: 'm2 2 20 20', key: 'wfo-7' } },
+]);
+
+export const Ban = createAnimatedIcon('Ban', 'la-part', [
+    { tag: 'circle', attrs: { cx: '12', cy: '12', r: '10', key: 'bn-1' } },
+    { tag: 'path', attrs: { d: 'm4.9 4.9 14.2 14.2', key: 'bn-2' } },
+]);
+
+export const UserCheck = createAnimatedIcon('UserCheck', 'la-part', [
+    { tag: 'path', attrs: { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', key: 'uc-1' } },
+    { tag: 'circle', attrs: { cx: '9', cy: '7', r: '4', key: 'uc-2' } },
+    { tag: 'path', attrs: { d: 'm16 11 2 2 4-4', key: 'uc-3' } },
+]);
+
+export const Smartphone = createAnimatedIcon('Smartphone', 'la-part', [
+    { tag: 'rect', attrs: { width: '14', height: '20', x: '5', y: '2', rx: '2', ry: '2', key: 'sm-1' } },
+    { tag: 'path', attrs: { d: 'M12 18h.01', key: 'sm-2' } },
 ]);

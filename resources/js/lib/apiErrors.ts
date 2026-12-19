@@ -4,10 +4,95 @@ export interface ClassifiedApiError {
     variant: 'warning' | 'destructive';
 }
 
+const SESSION_EXPIRED_MESSAGE = 'Your session expired (HTTP 419). Please refresh the page and try again.';
+
+interface StructuredErrorPayload {
+    message?: unknown;
+    error?: unknown;
+    errors?: Record<string, string[] | string>;
+}
+
 function truncateDescription(text: string, maxLen = 260): string {
     const trimmed = text.trim();
     if (trimmed.length <= maxLen) return trimmed;
     return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function extractPayloadMessage(payload: StructuredErrorPayload): string | null {
+    const firstFieldError = payload.errors
+        ? Object.values(payload.errors)
+              .flat()
+              .find((msg): msg is string => typeof msg === 'string' && msg.trim().length > 0)
+        : undefined;
+    if (firstFieldError) return firstFieldError.trim();
+    if (typeof payload.message === 'string' && payload.message.trim().length > 0) {
+        return payload.message.trim();
+    }
+    if (typeof payload.error === 'string' && payload.error.trim().length > 0) {
+        return payload.error.trim();
+    }
+    return null;
+}
+
+function isHtmlDocument(text: string): boolean {
+    if (/^<(?:!doctype|html|head|body|title|meta|style|script|div|section|main|\?xml)\b/i.test(text)) {
+        return true;
+    }
+    return text.startsWith('<') && /<\/[a-z][\w-]*>/i.test(text);
+}
+
+function decodeBasicHtmlEntities(text: string): string {
+    return text
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&#x27;/gi, "'")
+        .replace(/&nbsp;/gi, ' ');
+}
+
+function extractHtmlErrorSummary(html: string, fallback: string): string {
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const rawTitle = titleMatch ? titleMatch[1].replace(/<[^>]*>/g, '') : '';
+    const title = decodeBasicHtmlEntities(rawTitle).replace(/\s+/g, ' ').trim();
+
+    if (/\b419\b|page expired|csrf token mismatch/i.test(title) || /<title[^>]*>[^<]*419/i.test(html)) {
+        return SESSION_EXPIRED_MESSAGE;
+    }
+
+    if (title.length > 0) {
+        return `${fallback} (${truncateDescription(title, 120)})`;
+    }
+
+    return fallback;
+}
+
+function sanitizeErrorText(raw: string, fallback: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+
+    if (trimmed.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(trimmed) as StructuredErrorPayload;
+            const extracted = extractPayloadMessage(parsed);
+            if (extracted) {
+                return /csrf token mismatch|page expired/i.test(extracted) ? SESSION_EXPIRED_MESSAGE : extracted;
+            }
+            return fallback;
+        } catch {
+            // Fall through to HTML and plain text checks.
+        }
+    }
+
+    if (isHtmlDocument(trimmed)) {
+        return extractHtmlErrorSummary(trimmed, fallback);
+    }
+
+    if (/csrf token mismatch|page expired/i.test(trimmed)) {
+        return SESSION_EXPIRED_MESSAGE;
+    }
+
+    return trimmed;
 }
 
 export async function extractResponseErrorMessage(response: Response, fallback: string): Promise<string> {
@@ -16,22 +101,13 @@ export async function extractResponseErrorMessage(response: Response, fallback: 
 
     try {
         if (contentType.includes('application/json')) {
-            const payload = (await response.json()) as {
-                message?: unknown;
-                error?: unknown;
-                errors?: Record<string, string[] | string>;
-            };
-            const firstFieldError = payload.errors
-                ? Object.values(payload.errors)
-                      .flat()
-                      .find((msg): msg is string => typeof msg === 'string' && msg.trim().length > 0)
-                : undefined;
-            if (firstFieldError) return firstFieldError.trim();
-            if (typeof payload.message === 'string' && payload.message.trim().length > 0) {
-                return payload.message.trim();
+            const payload = (await response.json()) as StructuredErrorPayload;
+            const message = extractPayloadMessage(payload);
+            if (response.status === 419 && (!message || /csrf token mismatch|page expired/i.test(message))) {
+                return SESSION_EXPIRED_MESSAGE;
             }
-            if (typeof payload.error === 'string' && payload.error.trim().length > 0) {
-                return payload.error.trim();
+            if (message) {
+                return message;
             }
             return statusFallback;
         }
@@ -39,16 +115,23 @@ export async function extractResponseErrorMessage(response: Response, fallback: 
         const text = (await response.text()).trim();
         if (text.startsWith('{')) {
             try {
-                const payload = JSON.parse(text) as { message?: unknown; error?: unknown };
-                if (typeof payload.message === 'string' && payload.message.trim().length > 0) {
-                    return payload.message.trim();
+                const payload = JSON.parse(text) as StructuredErrorPayload;
+                const message = extractPayloadMessage(payload);
+                if (response.status === 419 && (!message || /csrf token mismatch|page expired/i.test(message))) {
+                    return SESSION_EXPIRED_MESSAGE;
                 }
-                if (typeof payload.error === 'string' && payload.error.trim().length > 0) {
-                    return payload.error.trim();
+                if (message) {
+                    return message;
                 }
             } catch {
-                // Fall through to plain text check.
+                // Fall through to status / HTML check.
             }
+        }
+        if (response.status === 419) {
+            return SESSION_EXPIRED_MESSAGE;
+        }
+        if (isHtmlDocument(text)) {
+            return extractHtmlErrorSummary(text, statusFallback);
         }
         if (text.length > 0 && !text.startsWith('<')) {
             return truncateDescription(text);
@@ -62,34 +145,33 @@ export async function extractResponseErrorMessage(response: Response, fallback: 
 
 export function parseUnknownErrorMessage(err: unknown, fallback: string): string {
     if (typeof err === 'string') {
-        const trimmed = err.trim();
-        return trimmed || fallback;
+        return sanitizeErrorText(err, fallback);
     }
 
     if (err instanceof Error) {
-        const raw = err.message.trim();
-        if (raw.startsWith('{')) {
-            try {
-                const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown };
-                if (typeof parsed.message === 'string' && parsed.message.trim().length > 0) {
-                    return parsed.message.trim();
-                }
-                if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) {
-                    return parsed.error.trim();
-                }
-            } catch {
-                // Fall back to raw message.
-            }
-        }
-        return raw || fallback;
+        return sanitizeErrorText(err.message, fallback);
     }
 
     return fallback;
 }
 
 export function classifyApiError(rawMessage: string, fallbackTitle = 'API request failed'): ClassifiedApiError {
-    const cleaned = rawMessage.trim() || 'An unexpected API error occurred. Please try again.';
+    const cleaned = sanitizeErrorText(rawMessage, 'An unexpected API error occurred. Please try again.');
     const lower = cleaned.toLowerCase();
+
+    if (
+        lower.includes('http 419') ||
+        lower.includes('419 page expired') ||
+        lower.includes('page expired') ||
+        lower.includes('csrf token mismatch') ||
+        lower.includes('session expired')
+    ) {
+        return {
+            title: 'Session expired',
+            description: 'Your session expired. Please refresh the page and try again.',
+            variant: 'warning',
+        };
+    }
 
     if (
         lower.includes('high demand') ||

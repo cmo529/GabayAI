@@ -76,10 +76,6 @@ function resolveActiveNotice(deck: MonitoredDeck): DeckGenerationNotice | null {
     return null;
 }
 
-function providerLabel(provider: AiProvider): string {
-    return provider === 'google_ai_studio' ? 'Google AI Studio' : 'Ollama';
-}
-
 function parseTimestampMs(iso: string): number {
     const parsed = Date.parse(iso);
     if (Number.isNaN(parsed)) {
@@ -229,7 +225,7 @@ export function useDeckGenerationMonitor(
                     } else if (stage === 'very_slow') {
                         toastWarning(
                             'Deck generation is still running slowly',
-                            `"${deck.title}" has been generating for over 2 minutes with ${providerLabel(deck.ai_provider)} (${deck.model_name}). High model demand or large source material may cause delays.`,
+                            `"${deck.title}" has been generating for over 2 minutes. High demand or large source material may cause delays.`,
                             {
                                 key: `deck-${deck.id}-slow`,
                                 duration: 10_000,
@@ -243,7 +239,7 @@ export function useDeckGenerationMonitor(
                                 : '';
                         toastWarning(
                             'Deck generation is taking longer than expected',
-                            `"${deck.title}"${stepInfo} is taking a while with ${providerLabel(deck.ai_provider)} (${deck.model_name}). High demand or large notes can slow generation.`,
+                            `"${deck.title}"${stepInfo} is taking a while. High demand or large notes can slow generation.`,
                             {
                                 key: `deck-${deck.id}-slow`,
                                 duration: 9_000,

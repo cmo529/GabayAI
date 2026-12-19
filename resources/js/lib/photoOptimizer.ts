@@ -58,13 +58,43 @@ async function decodeImageSource(file: File): Promise<DecodedSource> {
     }
 }
 
-function toJpegFilename(originalName: string): string {
+export function toJpegFilename(originalName: string): string {
     const trimmed = originalName.trim();
     if (!trimmed) {
         return 'photo.jpg';
     }
     const base = trimmed.replace(/\.[^.]+$/, '');
     return `${base || 'photo'}.jpg`;
+}
+
+export function computeTargetDimensions(
+    origWidth: number,
+    origHeight: number,
+    maxDimension: number = MAX_PHOTO_DIMENSION,
+): { width: number; height: number } {
+    const maxSide = Math.max(origWidth, origHeight);
+    const scale = maxSide > maxDimension ? maxDimension / maxSide : 1;
+    return {
+        width: Math.max(1, Math.round(origWidth * scale)),
+        height: Math.max(1, Math.round(origHeight * scale)),
+    };
+}
+
+export function shouldKeepOriginalFile(params: {
+    mimeType: string;
+    origWidth: number;
+    origHeight: number;
+    originalBytes: number;
+    compressedBytes: number;
+    maxDimension?: number;
+}): boolean {
+    const maxDim = params.maxDimension ?? MAX_PHOTO_DIMENSION;
+    return (
+        DIRECT_UPLOAD_MIME_TYPES.has(params.mimeType) &&
+        params.origWidth <= maxDim &&
+        params.origHeight <= maxDim &&
+        params.compressedBytes >= params.originalBytes * 0.9
+    );
 }
 
 function createPhotoId(): string {
@@ -84,10 +114,7 @@ export async function optimizePhotoForUpload(file: File): Promise<OptimizedPhoto
             throw new Error(`Image "${file.name}" has invalid dimensions.`);
         }
 
-        const maxSide = Math.max(origWidth, origHeight);
-        const scale = maxSide > MAX_PHOTO_DIMENSION ? MAX_PHOTO_DIMENSION / maxSide : 1;
-        const targetWidth = Math.max(1, Math.round(origWidth * scale));
-        const targetHeight = Math.max(1, Math.round(origHeight * scale));
+        const { width: targetWidth, height: targetHeight } = computeTargetDimensions(origWidth, origHeight);
 
         const canvas = document.createElement('canvas');
         canvas.width = targetWidth;
@@ -117,11 +144,13 @@ export async function optimizePhotoForUpload(file: File): Promise<OptimizedPhoto
             );
         });
 
-        const keepOriginal =
-            DIRECT_UPLOAD_MIME_TYPES.has(file.type) &&
-            origWidth <= MAX_PHOTO_DIMENSION &&
-            origHeight <= MAX_PHOTO_DIMENSION &&
-            jpegBlob.size >= file.size * 0.9;
+        const keepOriginal = shouldKeepOriginalFile({
+            mimeType: file.type,
+            origWidth,
+            origHeight,
+            originalBytes: file.size,
+            compressedBytes: jpegBlob.size,
+        });
 
         const finalFile = keepOriginal
             ? file

@@ -10,6 +10,7 @@
         "build": "vp build",
         "build:ssr": "vp build && vp build --ssr",
         "ssr": "node bootstrap/ssr/app.js",
+        "test": "vp test run",
         "types:check": "vue-tsc --noEmit",
         "check": "vp check",
         "check:fix": "vp check --fix"
@@ -24,6 +25,7 @@
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
         "dompurify": "^3.5.1",
+        "katex": "^0.19.1",
         "laravel-echo": "^2.6.3",
         "marked": "^18.4.0",
         "pusher-js": "^8.6.0",
@@ -37,6 +39,7 @@
     },
     "devDependencies": {
         "@types/dompurify": "^3.0.5",
+        "@types/katex": "^0.16.8",
         "@types/node": "^22.13.5",
         "@vitejs/plugin-vue": "^6.1.1",
         "concurrently": "^10.0.6",

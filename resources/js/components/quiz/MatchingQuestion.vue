@@ -12,6 +12,7 @@ const props = defineProps<{
     activeLeftIndex: number | null;
     submittedMatches: number[] | undefined;
     isAnswered: boolean;
+    hideFeedback?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -20,6 +21,8 @@ const emit = defineEmits<{
     unmatchLeft: [leftIndex: number];
     clearAll: [];
 }>();
+
+const showFeedback = computed(() => props.isAnswered && !props.hideFeedback);
 
 const totalPairs = computed(() => props.question.matching_pairs.length);
 const matchedCount = computed(() => Object.keys(props.draftMatches).length);
@@ -65,13 +68,15 @@ function submittedRightText(leftIdx: number): string {
         <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-muted-foreground">
                 {{
-                    isAnswered ? 'Review each matched pair below.' : 'Select a prompt, then choose its matching answer.'
+                    showFeedback
+                        ? 'Review each matched pair below.'
+                        : 'Select a prompt, then choose its matching answer.'
                 }}
             </p>
 
             <div class="flex items-center gap-2">
                 <Badge
-                    v-if="!isAnswered"
+                    v-if="!showFeedback"
                     :variant="matchedCount === totalPairs ? 'success' : 'secondary'"
                     class="font-mono text-[11px]"
                 >
@@ -86,7 +91,7 @@ function submittedRightText(leftIdx: number): string {
                 </Badge>
 
                 <Button
-                    v-if="!isAnswered && matchedCount > 0"
+                    v-if="!showFeedback && matchedCount > 0"
                     type="button"
                     variant="ghost"
                     size="xs"
@@ -99,7 +104,7 @@ function submittedRightText(leftIdx: number): string {
         </div>
 
         <!-- Interactive Matching Board (Before Submit) -->
-        <div v-if="!isAnswered" class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div v-if="!showFeedback" class="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <!-- Left Column: Prompts -->
             <div class="flex flex-col gap-2">
                 <p class="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">Prompts</p>

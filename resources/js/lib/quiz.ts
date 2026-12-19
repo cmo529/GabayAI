@@ -3,7 +3,14 @@ import type { QuizQuestion, QuizQuestionType } from '@/types/gabay';
 export type QuizAnswer =
     | { kind: 'single'; index: number }
     | { kind: 'multiple'; indices: number[] }
-    | { kind: 'matching'; matches: number[] };
+    | { kind: 'matching'; matches: number[] }
+    | {
+          kind: 'short_answer';
+          text: string;
+          aiGradedCorrect?: boolean;
+          aiFeedback?: string;
+          gradedBy?: 'local' | 'ai';
+      };
 
 export interface ShuffledOption {
     text: string;
@@ -30,11 +37,109 @@ export function questionTypeLabel(type: QuizQuestionType): string {
             return 'True / False';
         case 'matching':
             return 'Matching';
+        case 'short_answer':
+            return 'Short Answer';
     }
 }
 
+export function normalizeShortAnswer(raw: string): string {
+    const trimmedInput = raw.trim().toLowerCase();
+    let cleaned = '';
+    let prevSpace = true;
+
+    for (let i = 0; i < trimmedInput.length; i += 1) {
+        const ch = trimmedInput[i];
+        const prev = i > 0 ? trimmedInput[i - 1] : '';
+        const next = i + 1 < trimmedInput.length ? trimmedInput[i + 1] : '';
+        const isAlnum = /[\p{L}\p{N}]/u.test(ch);
+        const keepChar =
+            isAlnum || ch === '+' || ch === '#' || ch === '/' || (ch === '.' && /\d/.test(prev) && /\d/.test(next));
+
+        if (keepChar) {
+            cleaned += ch;
+            prevSpace = false;
+        } else if (!prevSpace) {
+            cleaned += ' ';
+            prevSpace = true;
+        }
+    }
+
+    const trimmed = cleaned.trim();
+    for (const prefix of ['the ', 'an ', 'a ']) {
+        if (trimmed.startsWith(prefix)) {
+            const rest = trimmed.slice(prefix.length).trim();
+            if (rest.length > 0) {
+                return rest;
+            }
+        }
+    }
+
+    return trimmed;
+}
+
+export function levenshteinDistance(a: string, b: string): number {
+    const aChars = Array.from(a);
+    const bChars = Array.from(b);
+    const m = aChars.length;
+    const n = bChars.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+
+    let prev = Array.from({ length: n + 1 }, (_, idx) => idx);
+    let curr = Array.from({ length: n + 1 }, () => 0);
+
+    for (let i = 0; i < m; i += 1) {
+        curr[0] = i + 1;
+        for (let j = 0; j < n; j += 1) {
+            const cost = aChars[i] === bChars[j] ? 0 : 1;
+            curr[j + 1] = Math.min(curr[j] + 1, prev[j + 1] + 1, prev[j] + cost);
+        }
+        [prev, curr] = [curr, prev];
+    }
+
+    return prev[n];
+}
+
+export function matchesShortAnswer(submitted: string, acceptedAnswers: string[] = []): boolean {
+    const normSub = normalizeShortAnswer(submitted);
+    if (!normSub) {
+        return false;
+    }
+
+    for (const accepted of acceptedAnswers) {
+        const normAcc = normalizeShortAnswer(accepted);
+        if (!normAcc) continue;
+        if (normSub === normAcc) {
+            return true;
+        }
+
+        const accLen = Array.from(normAcc).length;
+        const subLen = Array.from(normSub).length;
+        if (accLen < 4 || subLen < 4) {
+            continue;
+        }
+
+        const maxLen = Math.max(accLen, subLen);
+        const dist = levenshteinDistance(normSub, normAcc);
+        if (accLen <= 7) {
+            if (dist <= 1) return true;
+        } else if (dist <= 2 && dist / maxLen <= 0.2) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+export function resolveShortAnswerAccepted(question: QuizQuestion): string[] {
+    if (Array.isArray(question.accepted_answers) && question.accepted_answers.length > 0) {
+        return question.accepted_answers.filter((item) => item.trim().length > 0);
+    }
+    return question.options.filter((item) => item.trim().length > 0);
+}
+
 export function resolveCorrectIndices(question: QuizQuestion): number[] {
-    if (question.question_type === 'matching') {
+    if (question.question_type === 'matching' || question.question_type === 'short_answer') {
         return [];
     }
 
@@ -64,6 +169,14 @@ export function isAnswerCorrect(question: QuizQuestion, answer: QuizAnswer | und
         const pairs = question.matching_pairs;
         if (pairs.length === 0 || answer.matches.length !== pairs.length) return false;
         return answer.matches.every((rightIdx, leftIdx) => rightIdx === leftIdx);
+    }
+
+    if (question.question_type === 'short_answer') {
+        if (answer.kind !== 'short_answer') return false;
+        if (typeof answer.aiGradedCorrect === 'boolean') {
+            return answer.aiGradedCorrect;
+        }
+        return matchesShortAnswer(answer.text, resolveShortAnswerAccepted(question));
     }
 
     const expected = resolveCorrectIndices(question);
@@ -113,6 +226,16 @@ export function buildExplainPayload(question: QuizQuestion, answer: QuizAnswer |
         };
     }
 
+    if (question.question_type === 'short_answer') {
+        const payload: Record<string, unknown> = {
+            submitted_text: answer?.kind === 'short_answer' ? answer.text : '',
+        };
+        if (answer?.kind === 'short_answer' && typeof answer.aiGradedCorrect === 'boolean') {
+            payload.ai_graded_correct = answer.aiGradedCorrect;
+        }
+        return payload;
+    }
+
     if (question.question_type === 'multiple_select') {
         return {
             selected_indices: answer?.kind === 'multiple' ? answer.indices : [],
@@ -129,6 +252,8 @@ export interface QuizSummaryResultPayload {
     selected_index?: number;
     selected_indices?: number[];
     selected_matches?: number[];
+    submitted_text?: string;
+    ai_graded_correct?: boolean;
 }
 
 export function buildQuizSummaryPayload(

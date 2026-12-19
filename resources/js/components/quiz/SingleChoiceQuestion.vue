@@ -9,6 +9,7 @@ const props = defineProps<{
     question: SessionQuizQuestion;
     selectedIndex: number | undefined;
     isAnswered: boolean;
+    hideFeedback?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -16,13 +17,17 @@ const emit = defineEmits<{
 }>();
 
 const correctIndexSet = computed(() => new Set(resolveCorrectIndices(props.question)));
+const showFeedback = computed(() => props.isAnswered && !props.hideFeedback);
 
 function isCorrectOption(originalIndex: number): boolean {
     return correctIndexSet.value.has(originalIndex);
 }
 
 function optionCardClasses(originalIndex: number): string {
-    if (!props.isAnswered) {
+    if (!showFeedback.value) {
+        if (originalIndex === props.selectedIndex) {
+            return 'border-2 border-primary bg-accent-tint/60 text-foreground font-medium';
+        }
         return 'border-border bg-card text-foreground hover:border-foreground hover:bg-accent/70 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring';
     }
     if (isCorrectOption(originalIndex)) {
@@ -35,7 +40,10 @@ function optionCardClasses(originalIndex: number): string {
 }
 
 function optionKeyClasses(originalIndex: number): string {
-    if (!props.isAnswered) {
+    if (!showFeedback.value) {
+        if (originalIndex === props.selectedIndex) {
+            return 'border-primary bg-primary text-primary-foreground';
+        }
         return 'border-border bg-secondary text-foreground group-hover:border-foreground group-hover:bg-primary group-hover:text-primary-foreground';
     }
     if (isCorrectOption(originalIndex)) {
@@ -54,7 +62,7 @@ function optionKeyClasses(originalIndex: number): string {
             v-for="(option, displayIndex) in question.shuffledOptions"
             :key="option.originalIndex"
             type="button"
-            :disabled="isAnswered"
+            :disabled="showFeedback"
             class="group flex min-h-14 w-full items-start gap-3.5 rounded-lg border px-3.5 py-3 text-left text-sm leading-relaxed transition-all duration-150 outline-none enabled:active:scale-[0.99] sm:min-h-16 sm:px-4 sm:py-3.5 sm:text-[15px]"
             :class="optionCardClasses(option.originalIndex)"
             @click="emit('select', option.originalIndex)"
@@ -67,13 +75,13 @@ function optionKeyClasses(originalIndex: number): string {
             </span>
             <span class="min-w-0 flex-1 pt-0.5 break-words">{{ option.text }}</span>
             <CheckCircle2
-                v-if="isAnswered && isCorrectOption(option.originalIndex)"
+                v-if="showFeedback && isCorrectOption(option.originalIndex)"
                 animate-on-mount
                 class="mt-1 size-4 shrink-0 text-success"
             />
             <XCircle
                 v-else-if="
-                    isAnswered && option.originalIndex === selectedIndex && !isCorrectOption(option.originalIndex)
+                    showFeedback && option.originalIndex === selectedIndex && !isCorrectOption(option.originalIndex)
                 "
                 animate-on-mount
                 class="mt-1 size-4 shrink-0 text-destructive"

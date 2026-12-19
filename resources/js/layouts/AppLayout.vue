@@ -3,8 +3,24 @@ import { Link, router, usePage } from '@inertiajs/vue3';
 import { echo } from '@laravel/echo-vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { Check, Layers, Moon, Palette, Plus, Settings, Sun } from '@/components/icons';
+import {
+    BarChart3,
+    Check,
+    Globe,
+    History,
+    Layers,
+    LogOut,
+    Moon,
+    Palette,
+    Plus,
+    Settings,
+    Shield,
+    Sparkles,
+    Sun,
+    User,
+} from '@/components/icons';
 import BrandMark from '@/components/BrandMark.vue';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
     DropdownMenu,
@@ -19,6 +35,8 @@ import { ToastViewport } from '@/components/ui/toast';
 import { recordDeckNotice } from '@/composables/useDeckGenerationMonitor';
 import { useTheme } from '@/composables/useTheme';
 import { useToast } from '@/composables/useToast';
+import { clearOfflineReviews } from '@/lib/offlineReviewQueue';
+import { clearOfflineStudyCaches } from '@/lib/pwa';
 import type { AuthUser, DeckGenerationNotice } from '@/types/gabay';
 
 const props = withDefaults(
@@ -42,6 +60,12 @@ const { toastSuccess, toastWarning, toastError, notifyApiError, dismissToastByKe
 
 const user = computed(() => page.props.auth?.user ?? null);
 const currentUrl = computed(() => page.url);
+const userInitials = computed(() => {
+    const raw = user.value?.name?.trim() ?? '';
+    if (!raw) return 'U';
+    const parts = raw.split(/\s+/).slice(0, 2);
+    return parts.map((p) => p[0]?.toUpperCase() ?? '').join('') || 'U';
+});
 
 let lastHandledFlashRef: unknown = null;
 
@@ -186,9 +210,15 @@ onBeforeUnmount(() => {
 
 const ROUTE_DEPTH: Record<string, number> = {
     Dashboard: 0,
+    'Analytics/Show': 0,
+    'Decks/PublicIndex': 0,
     'Decks/Show': 1,
     'Decks/Create': 1,
+    'Decks/Print': 2,
     'Settings/Edit': 1,
+    'Admin/Users': 1,
+    'Admin/AuditLogs': 1,
+    'Admin/AiSettings': 1,
     'Study/Show': 2,
     'Quiz/Show': 2,
 };
@@ -225,6 +255,12 @@ function isActive(prefix: string): boolean {
     }
     return currentUrl.value.startsWith(prefix);
 }
+
+function logout(): void {
+    void clearOfflineStudyCaches();
+    void clearOfflineReviews();
+    router.post('/logout');
+}
 </script>
 
 <template>
@@ -235,7 +271,7 @@ function isActive(prefix: string): boolean {
                 class="sticky top-0 z-30 border-b border-border/80 bg-background/85 backdrop-blur-md"
             >
                 <div class="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
-                    <div class="flex min-w-0 shrink-0 items-center gap-5">
+                    <div class="flex min-w-0 shrink-0 items-center gap-4">
                         <Link href="/dashboard" prefetch class="group flex items-center">
                             <BrandMark />
                         </Link>
@@ -253,13 +289,86 @@ function isActive(prefix: string): boolean {
                             >
                                 <Link href="/dashboard" prefetch>
                                     <Layers />
-                                    Decks
+                                    My Decks
+                                </Link>
+                            </Button>
+
+                            <Button
+                                as-child
+                                size="sm"
+                                :variant="isActive('/community') ? 'secondary' : 'ghost'"
+                                :class="
+                                    isActive('/community')
+                                        ? 'border border-accent-border bg-accent-tint font-semibold text-foreground hover:bg-accent-tint/80'
+                                        : 'text-muted-foreground'
+                                "
+                            >
+                                <Link href="/community" prefetch>
+                                    <Globe />
+                                    Public Library
+                                </Link>
+                            </Button>
+
+                            <Button
+                                as-child
+                                size="sm"
+                                :variant="isActive('/analytics') ? 'secondary' : 'ghost'"
+                                :class="
+                                    isActive('/analytics')
+                                        ? 'border border-accent-border bg-accent-tint font-semibold text-foreground hover:bg-accent-tint/80'
+                                        : 'text-muted-foreground'
+                                "
+                            >
+                                <Link href="/analytics" prefetch>
+                                    <BarChart3 />
+                                    Analytics
+                                </Link>
+                            </Button>
+
+                            <Button
+                                v-if="user?.role === 'admin'"
+                                as-child
+                                size="sm"
+                                :variant="isActive('/admin') ? 'secondary' : 'ghost'"
+                                :class="
+                                    isActive('/admin')
+                                        ? 'border border-accent-border bg-accent-tint font-semibold text-foreground hover:bg-accent-tint/80'
+                                        : 'text-muted-foreground'
+                                "
+                            >
+                                <Link href="/admin/users" prefetch>
+                                    <Shield />
+                                    Admin
                                 </Link>
                             </Button>
                         </nav>
                     </div>
 
                     <div class="flex items-center gap-1.5 sm:gap-2">
+                        <Button
+                            as-child
+                            size="sm"
+                            variant="ghost"
+                            class="px-2 text-muted-foreground sm:hidden"
+                            aria-label="Analytics"
+                        >
+                            <Link href="/analytics" prefetch>
+                                <BarChart3 />
+                            </Link>
+                        </Button>
+
+                        <Button
+                            as-child
+                            size="sm"
+                            variant="ghost"
+                            class="px-2 text-muted-foreground sm:hidden"
+                            aria-label="Public Library"
+                        >
+                            <Link href="/community" prefetch>
+                                <Globe />
+                            </Link>
+                        </Button>
+
                         <Button
                             as-child
                             size="sm"
@@ -352,12 +461,92 @@ function isActive(prefix: string): boolean {
                             </Link>
                         </Button>
 
-                        <span
-                            v-if="user"
-                            class="hidden max-w-36 truncate border-l border-border pl-2.5 text-xs font-medium text-muted-foreground md:inline"
-                        >
-                            {{ user.name }}
-                        </span>
+                        <DropdownMenu v-if="user">
+                            <DropdownMenuTrigger as-child>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    class="gap-2 pl-1.5 pr-2.5"
+                                    aria-label="Account menu"
+                                >
+                                    <span
+                                        class="flex size-5 items-center justify-center rounded-full bg-accent-tint text-[11px] font-bold text-primary"
+                                    >
+                                        {{ userInitials }}
+                                    </span>
+                                    <span class="hidden max-w-28 truncate text-xs font-medium md:inline">
+                                        {{ user.name }}
+                                    </span>
+                                </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" class="w-60">
+                                <DropdownMenuLabel class="flex flex-col gap-1 font-normal">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="truncate text-sm font-semibold text-foreground">
+                                            {{ user.name }}
+                                        </span>
+                                        <Badge
+                                            :variant="user.role === 'admin' ? 'tint' : 'secondary'"
+                                            class="text-[10px] uppercase"
+                                        >
+                                            {{ user.role }}
+                                        </Badge>
+                                    </div>
+                                    <span class="truncate text-xs text-muted-foreground">{{ user.email }}</span>
+                                </DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuGroup>
+                                    <DropdownMenuItem as-child>
+                                        <Link href="/dashboard" prefetch>
+                                            <Layers />
+                                            My Decks
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem as-child>
+                                        <Link href="/community" prefetch>
+                                            <Globe />
+                                            Public Library
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem as-child>
+                                        <Link href="/analytics" prefetch>
+                                            <BarChart3 />
+                                            Analytics
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem as-child>
+                                        <Link href="/settings">
+                                            <User />
+                                            Account &amp; Settings
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem v-if="user.role === 'admin'" as-child>
+                                        <Link href="/admin/users" prefetch>
+                                            <Shield />
+                                            Admin Users
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem v-if="user.role === 'admin'" as-child>
+                                        <Link href="/admin/audit-logs" prefetch>
+                                            <History />
+                                            Audit Log
+                                        </Link>
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem v-if="user.role === 'admin'" as-child>
+                                        <Link href="/admin/ai-settings" prefetch>
+                                            <Sparkles />
+                                            AI Configuration
+                                        </Link>
+                                    </DropdownMenuItem>
+                                </DropdownMenuGroup>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem variant="destructive" @select="logout">
+                                    <LogOut />
+                                    Sign out
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
                     </div>
                 </div>
             </header>

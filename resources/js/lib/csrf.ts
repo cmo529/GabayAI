@@ -19,3 +19,29 @@ export function readBroadcastCsrfHeaders(): Record<string, string> {
     }
     return {};
 }
+
+export function prepareStreamRequest(request: RequestInit): RequestInit {
+    const normalized = new Headers(request.headers);
+    normalized.delete('x-csrf-token');
+    normalized.delete('x-xsrf-token');
+
+    const headers: Record<string, string> = {};
+    normalized.forEach((value, key) => {
+        headers[key] = value;
+    });
+
+    Object.assign(headers, readBroadcastCsrfHeaders());
+
+    if (!normalized.has('x-requested-with')) {
+        headers['X-Requested-With'] = 'XMLHttpRequest';
+    }
+
+    if (!normalized.has('accept')) {
+        headers.Accept = 'application/json, text/markdown, text/plain';
+    }
+
+    return {
+        ...request,
+        headers,
+    };
+}

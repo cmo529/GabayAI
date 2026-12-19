@@ -9,6 +9,7 @@ const props = defineProps<{
     question: SessionQuizQuestion;
     selectedIndex: number | undefined;
     isAnswered: boolean;
+    hideFeedback?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -16,6 +17,7 @@ const emit = defineEmits<{
 }>();
 
 const correctIndexSet = computed(() => new Set(resolveCorrectIndices(props.question)));
+const showFeedback = computed(() => props.isAnswered && !props.hideFeedback);
 
 function isCorrectOption(originalIndex: number): boolean {
     return correctIndexSet.value.has(originalIndex);
@@ -26,7 +28,10 @@ function keyHint(originalIndex: number): string {
 }
 
 function cardClasses(originalIndex: number): string {
-    if (!props.isAnswered) {
+    if (!showFeedback.value) {
+        if (originalIndex === props.selectedIndex) {
+            return 'border-2 border-primary bg-accent-tint/60 text-foreground';
+        }
         return 'border-border bg-card text-foreground hover:border-foreground hover:bg-accent/70 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring';
     }
     if (isCorrectOption(originalIndex)) {
@@ -39,7 +44,10 @@ function cardClasses(originalIndex: number): string {
 }
 
 function badgeClasses(originalIndex: number): string {
-    if (!props.isAnswered) {
+    if (!showFeedback.value) {
+        if (originalIndex === props.selectedIndex) {
+            return 'border-primary bg-primary text-primary-foreground';
+        }
         return 'border-border bg-secondary text-foreground group-hover:border-foreground group-hover:bg-primary group-hover:text-primary-foreground';
     }
     if (isCorrectOption(originalIndex)) {
@@ -58,7 +66,7 @@ function badgeClasses(originalIndex: number): string {
             v-for="option in question.shuffledOptions"
             :key="option.originalIndex"
             type="button"
-            :disabled="isAnswered"
+            :disabled="showFeedback"
             class="group flex min-h-20 w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-3.5 text-left transition-all duration-150 outline-none enabled:active:scale-[0.99] sm:min-h-24 sm:gap-4 sm:px-5 sm:py-4"
             :class="cardClasses(option.originalIndex)"
             @click="emit('select', option.originalIndex)"
@@ -74,13 +82,13 @@ function badgeClasses(originalIndex: number): string {
             </div>
 
             <CheckCircle2
-                v-if="isAnswered && isCorrectOption(option.originalIndex)"
+                v-if="showFeedback && isCorrectOption(option.originalIndex)"
                 animate-on-mount
                 class="size-5 shrink-0 text-success"
             />
             <XCircle
                 v-else-if="
-                    isAnswered && option.originalIndex === selectedIndex && !isCorrectOption(option.originalIndex)
+                    showFeedback && option.originalIndex === selectedIndex && !isCorrectOption(option.originalIndex)
                 "
                 animate-on-mount
                 class="size-5 shrink-0 text-destructive"
