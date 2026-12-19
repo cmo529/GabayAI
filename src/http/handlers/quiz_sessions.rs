@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use laravel::http::Created;
 use laravel::inertia::{self, Page, props};
 use laravel::model::create;
@@ -5,10 +7,15 @@ use laravel::prelude::*;
 use laravel::str as laravel_str;
 use laravel::validation::invalid;
 
-use crate::http::handlers::quiz_explanations::resolve_tutor_target;
-use crate::models::{Deck, DeckPolicy, QuizQuestion, QuizSessionLog, User, UserSetting};
+use crate::http::handlers::shared_decks;
+use crate::models::{Deck, DeckPolicy, QuizQuestion, QuizSessionLog, StarredQuizQuestion, User};
 
 const RECENT_SESSION_LIMIT: u64 = 20;
+
+#[laravel::query]
+pub struct QuizQuery {
+    pub mode: Option<String>,
+}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -21,10 +28,17 @@ pub struct StoreQuizSessionInput {
     pub wrong_count: i32,
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, deck: Deck) -> laravel::Result<Page> {
-    user.authorize(DeckPolicy::view, &deck).await?;
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    deck: Deck,
+    Query(query): Query<QuizQuery>,
+    session: Session,
+) -> laravel::Result<Page> {
+    let share_token = shared_decks::token_for_deck(&session, deck.id);
+    user.authorize(DeckPolicy::view_with_token, (&deck, share_token.as_deref()))
+        .await?;
 
-    let (mut questions, session_logs, settings) = tokio::try_join!(
+    let (mut questions, session_logs, starred_quiz_question_ids) = tokio::try_join!(
         QuizQuestion::query()
             .filter(QuizQuestion::deck_id.eq(deck.id))
             .order_by(QuizQuestion::source_chunk_index.asc())
@@ -36,12 +50,18 @@ pub async fn show(Authenticated(user): Authenticated<User>, deck: Deck) -> larav
             .order_by(QuizSessionLog::id.desc())
             .limit(RECENT_SESSION_LIMIT)
             .get(),
-        UserSetting::resolved_for_user(user.id),
+        StarredQuizQuestion::ids_for_user_in_deck(user.id, deck.id),
     )?;
 
-    shuffle_slice(&mut questions);
+    let starred_set: HashSet<u64> = starred_quiz_question_ids.iter().copied().collect();
+    let quiz_mode = if query.mode.as_deref() == Some("starred") {
+        questions.retain(|q| starred_set.contains(&q.id));
+        "starred"
+    } else {
+        "all"
+    };
 
-    let (tutor_provider, tutor_model) = resolve_tutor_target(&settings);
+    shuffle_slice(&mut questions);
 
     Ok(inertia::render(
         "Quiz/Show",
@@ -49,8 +69,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, deck: Deck) -> larav
             deck,
             questions,
             session_logs,
-            tutor_provider,
-            tutor_model,
+            quiz_mode,
+            starred_quiz_question_ids,
         },
     ))
 }
@@ -58,9 +78,12 @@ pub async fn show(Authenticated(user): Authenticated<User>, deck: Deck) -> larav
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     deck: Deck,
+    session: Session,
     Valid(input): Valid<StoreQuizSessionInput>,
 ) -> laravel::Result<Created<QuizSessionLog>> {
-    user.authorize(DeckPolicy::view, &deck).await?;
+    let share_token = shared_decks::token_for_deck(&session, deck.id);
+    user.authorize(DeckPolicy::view_with_token, (&deck, share_token.as_deref()))
+        .await?;
 
     if input.correct_count.saturating_add(input.wrong_count) != input.total_questions {
         invalid!(correct_count => "Correct and wrong counts must add up to total questions.");

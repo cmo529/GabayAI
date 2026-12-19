@@ -7,25 +7,17 @@ use laravel::prelude::*;
 use laravel::validation::{Sometimes, invalid};
 use laravel::{storage, workflow};
 use serde::Serialize;
+use serde_json::json;
 
+use crate::actions::audit::AuditEntry;
 use crate::events::DeckGenerationProgressed;
-use crate::http::handlers::dashboard;
+use crate::http::handlers::{dashboard, public_decks, shared_decks};
 use crate::models::{
-    AiProvider, Deck, DeckPolicy, DeckStatus, Flashcard, GenerationMode, MAX_TAG_NAME_CHARS, QuizQuestion,
-    QuizSessionLog, Source, SourceKind, Tag, User, UserSetting, clean_tag_name,
+    AiSetting, AuditCategory, AuditSeverity, Deck, DeckBookmark, DeckPolicy, DeckStatus, Flashcard, FlashcardProgress,
+    GenerationDensity, GenerationDifficulty, GenerationMode, MAX_TAG_NAME_CHARS, QuizQuestion, QuizSessionLog, Source,
+    SourceKind, StarredFlashcard, StarredQuizQuestion, Tag, User, UserRole, clean_tag_name,
 };
-use crate::services::google_ai_studio::GoogleAiModel;
-use crate::services::ollama::OllamaModel;
-use crate::services::{GoogleAiStudioService, OllamaService};
 use crate::workflows::GenerateStudyDeck;
-
-#[derive(Serialize)]
-pub struct CreateProviderModels {
-    pub provider: AiProvider,
-    pub ollama_models: Vec<OllamaModel>,
-    pub google_models: Vec<GoogleAiModel>,
-    pub error: Option<String>,
-}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -37,10 +29,18 @@ pub struct StoreDeckInput {
     pub tag_id: Option<u64>,
     #[validate(max_length(60))]
     pub tag_name: Option<String>,
-    pub ai_provider: Option<AiProvider>,
+    pub tag_ids: Option<Vec<u64>>,
+    #[validate(each(max_length(60)))]
+    pub tag_names: Option<Vec<String>>,
+    #[serde(default)]
+    pub is_public: bool,
     pub generation_mode: Option<GenerationMode>,
-    #[validate(max_length(120))]
-    pub model_name: Option<String>,
+    pub difficulty: Option<GenerationDifficulty>,
+    pub density: Option<GenerationDensity>,
+    #[validate(max_length(60))]
+    pub output_language: Option<String>,
+    #[validate(max_length(1000))]
+    pub custom_instructions: Option<String>,
     #[validate(required_without_all(source_file, photos), max_length(250_000))]
     pub raw_notes: Option<String>,
     #[validate(extensions("pdf", "txt", "md", "docx", "pptx", "ppt"), max_kilobytes(25_600))]
@@ -59,6 +59,10 @@ pub struct UpdateDeckInput {
     pub tag_id: Sometimes<Option<u64>>,
     #[validate(max_length(60))]
     pub tag_name: Sometimes<Option<String>>,
+    pub tag_ids: Sometimes<Vec<u64>>,
+    #[validate(each(max_length(60)))]
+    pub tag_names: Sometimes<Vec<String>>,
+    pub is_public: Sometimes<bool>,
 }
 
 #[laravel::query]
@@ -70,11 +74,8 @@ pub struct CreateDeckQuery {
 pub async fn create(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<CreateDeckQuery>,
-    ollama: Inject<OllamaService>,
-    google_ai: Inject<GoogleAiStudioService>,
 ) -> laravel::Result<Page> {
-    let settings = UserSetting::resolved_for_user(user.id).await?;
-    let tags = Tag::list_for_user(user.id).await?;
+    let (settings, tags) = tokio::try_join!(AiSetting::resolved(), Tag::list_for_user(user.id))?;
     let initial_tag_id = query.tag.filter(|id| tags.iter().any(|tag| tag.id == *id));
     let initial_mode = match query.mode.as_deref() {
         Some("upload") => "upload",
@@ -83,71 +84,15 @@ pub async fn create(
         _ => "paste",
     };
 
-    let default_provider = settings.ai_provider;
-    let default_model = settings.active_default_model().to_owned();
-    let google_ai_configured = settings.has_google_api_key();
-    let ollama_base_url = settings.ollama_base_url.clone();
-    let ollama_default_model = settings.ollama_default_model.clone();
-    let google_ai_default_model = settings.google_ai_default_model.clone();
-
-    let ollama_service = (*ollama).clone();
-    let google_service = (*google_ai).clone();
-    let deferred_ollama_url = settings.ollama_base_url;
-    let deferred_google_key = settings.google_ai_api_key;
+    let ai_configured = settings.is_active_provider_configured();
 
     Ok(inertia::render(
         "Decks/Create",
         props! {
-            default_provider,
-            default_model,
-            ollama_base_url,
-            ollama_default_model,
-            google_ai_default_model,
-            google_ai_configured,
+            ai_configured,
             initial_mode,
             tags,
             initial_tag_id,
-            provider_models => inertia::defer(async move || match default_provider {
-                AiProvider::Ollama => match ollama_service.list_models(&deferred_ollama_url).await {
-                    Ok(ollama_models) => Ok::<_, laravel::Error>(CreateProviderModels {
-                        provider: default_provider,
-                        ollama_models,
-                        google_models: Vec::new(),
-                        error: None,
-                    }),
-                    Err(err) => Ok(CreateProviderModels {
-                        provider: default_provider,
-                        ollama_models: Vec::new(),
-                        google_models: Vec::new(),
-                        error: Some(err.to_string()),
-                    }),
-                },
-                AiProvider::GoogleAiStudio => {
-                    if let Some(api_key) = deferred_google_key.as_deref() {
-                        match google_service.list_models(api_key).await {
-                            Ok(google_models) => Ok(CreateProviderModels {
-                                provider: default_provider,
-                                ollama_models: Vec::new(),
-                                google_models,
-                                error: None,
-                            }),
-                            Err(err) => Ok(CreateProviderModels {
-                                provider: default_provider,
-                                ollama_models: Vec::new(),
-                                google_models: Vec::new(),
-                                error: Some(err.to_string()),
-                            }),
-                        }
-                    } else {
-                        Ok(CreateProviderModels {
-                            provider: default_provider,
-                            ollama_models: Vec::new(),
-                            google_models: Vec::new(),
-                            error: None,
-                        })
-                    }
-                }
-            }),
         },
     ))
 }
@@ -156,46 +101,43 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<StoreDeckInput>,
 ) -> laravel::Result<Redirect> {
-    let settings = UserSetting::resolved_for_user(user.id).await?;
-    let chosen_provider = input.ai_provider.unwrap_or(settings.ai_provider);
+    let settings = AiSetting::resolved().await?;
+    let chosen_provider = settings.ai_provider;
     let generation_mode = input.generation_mode.unwrap_or(GenerationMode::Both);
+    let difficulty = input.difficulty.unwrap_or(GenerationDifficulty::Standard);
+    let density = input.density.unwrap_or(GenerationDensity::Normal);
+    let output_language = input
+        .output_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("English")
+        .to_owned();
+    let custom_instructions = input
+        .custom_instructions
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
-    if chosen_provider == AiProvider::GoogleAiStudio && !settings.has_google_api_key() {
+    if !settings.is_active_provider_configured() {
         invalid!(
-            ai_provider => "Google AI Studio API key is not configured. Add it in Settings or set GOOGLE_AI_STUDIO_API_KEY."
+            ai_provider => "AI generation is not configured yet. Please contact an administrator."
         );
     }
 
-    let default_model = settings.default_model_for(chosen_provider);
-    let chosen_model = input
-        .model_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or(default_model)
-        .to_owned();
+    let chosen_model = settings.active_default_model().to_owned();
 
-    let cleaned_tag_name = input
-        .tag_name
-        .as_deref()
-        .map(clean_tag_name)
-        .filter(|name| !name.is_empty());
-
-    if let Some(ref cleaned) = cleaned_tag_name
-        && cleaned.chars().count() > MAX_TAG_NAME_CHARS
-    {
-        invalid!(tag_name => "Tag name may not exceed 60 characters.");
-    }
-
-    if cleaned_tag_name.is_none()
-        && let Some(id) = input.tag_id
-        && !Tag::query()
-            .filter(Tag::id.eq(id) & Tag::user_id.eq(user.id))
-            .exists()
-            .await?
-    {
-        invalid!(tag_id => "Selected tag was not found.");
-    }
+    let tag_ids_input = input.tag_ids.unwrap_or_default();
+    let tag_names_input = input.tag_names.unwrap_or_default();
+    let resolved_tags = Tag::resolve_many_for_user(
+        user.id,
+        &tag_ids_input,
+        &tag_names_input,
+        input.tag_id,
+        input.tag_name.as_deref(),
+    )
+    .await?;
 
     let photos = input.photos.unwrap_or_default();
     let mut stored_photos: Vec<(String, String)> = Vec::new();
@@ -236,19 +178,27 @@ pub async fn store(
         invalid!(raw_notes => "Provide study notes, upload a document, or add at least one photo.");
     }
 
-    let tx_result = db::transaction(async |_| {
-        let resolved_tag = Tag::resolve_for_user(user.id, input.tag_id, cleaned_tag_name.as_deref()).await?;
-        let deck = create!(Deck {
+    let tx_result = db::transaction_with_attempts(5, async |_| {
+        let mut deck = create!(Deck {
             user: &user,
-            tag_id: resolved_tag.map(|tag| tag.id),
-            title: input.title,
-            description: input.description,
+            tag_id: resolved_tags.first().map(|tag| tag.id),
+            title: &input.title,
+            description: input.description.clone(),
+            is_public: input.is_public,
             ai_provider: chosen_provider,
-            model_name: chosen_model,
+            model_name: &chosen_model,
             generation_mode,
+            difficulty,
+            density,
+            output_language: &output_language,
+            custom_instructions: custom_instructions.clone(),
             status: DeckStatus::Pending,
         })
         .await?;
+
+        if !resolved_tags.is_empty() {
+            Tag::sync_for_deck(&mut deck, &resolved_tags).await?;
+        }
 
         if !stored_photos.is_empty() {
             for (client_name, stored_path) in &stored_photos {
@@ -291,13 +241,10 @@ pub async fn store(
         }
     };
 
-    let started = match (GenerateStudyDeck {
-        deck_id: deck.id,
-        user_id: user.id,
-    })
-    .start()
-    .unique(format!("decks.{}.generate", deck.id))
-    .await
+    let started = match GenerateStudyDeck::new(deck.id, user.id)
+        .start()
+        .unique(format!("decks.{}.generate", deck.id))
+        .await
     {
         Ok(started) => started,
         Err(err) => {
@@ -317,21 +264,9 @@ pub async fn store(
     .await?;
 
     let toast = match generation_mode {
-        GenerationMode::Both => {
-            format!(
-                "Deck queued! Generating flashcards and quiz questions with {}...",
-                chosen_provider.label()
-            )
-        }
-        GenerationMode::FlashcardsOnly => {
-            format!("Deck queued! Generating flashcards with {}...", chosen_provider.label())
-        }
-        GenerationMode::QuizOnly => {
-            format!(
-                "Deck queued! Generating quiz questions with {}...",
-                chosen_provider.label()
-            )
-        }
+        GenerationMode::Both => "Deck queued! Generating flashcards and quiz questions...",
+        GenerationMode::FlashcardsOnly => "Deck queued! Generating flashcards...",
+        GenerationMode::QuizOnly => "Deck queued! Generating quiz questions...",
     };
 
     inertia::flash("toast", toast)?;
@@ -339,14 +274,73 @@ pub async fn store(
     Ok(redirect!(show, &deck))
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, mut deck: Deck) -> laravel::Result<Page> {
-    user.authorize(DeckPolicy::view, &deck).await?;
-    deck.load(Deck::tag).await?;
+#[derive(Serialize)]
+pub struct DeckAbilities {
+    pub update: bool,
+    pub delete: bool,
+    pub duplicate: bool,
+}
+
+#[derive(Serialize)]
+pub struct DeckAuthor {
+    pub id: u64,
+    pub name: String,
+    pub role: UserRole,
+}
+
+pub async fn show(Authenticated(user): Authenticated<User>, mut deck: Deck, session: Session) -> laravel::Result<Page> {
+    let session_share_token = shared_decks::token_for_deck(&session, deck.id);
+    user.authorize(DeckPolicy::view_with_token, (&deck, session_share_token.as_deref()))
+        .await?;
+    deck.load((Deck::tag, Deck::tags, Deck::user)).await?;
+
+    let can = DeckAbilities {
+        update: user.can(DeckPolicy::update, &deck).await?,
+        delete: user.can(DeckPolicy::delete, &deck).await?,
+        duplicate: user
+            .can(
+                DeckPolicy::duplicate_with_token,
+                (&deck, session_share_token.as_deref()),
+            )
+            .await?,
+    };
+    let author = deck
+        .user
+        .try_loaded()
+        .map(|owner| DeckAuthor {
+            id: owner.id,
+            name: owner.name.clone(),
+            role: owner.role,
+        })
+        .unwrap_or_else(|| DeckAuthor {
+            id: deck.user_id,
+            name: String::from("Unknown"),
+            role: UserRole::User,
+        });
+
+    let deck_tags = deck.resolved_tags();
+    let share_token = if can.update { deck.share_token.clone() } else { None };
+    let via_share_link = !can.update && !deck.is_public;
 
     let deck_id = deck.id;
     let user_id = user.id;
+
+    let (starred_flashcard_ids, starred_quiz_question_ids, is_bookmarked, has_sources, settings) = tokio::try_join!(
+        StarredFlashcard::ids_for_user_in_deck(user_id, deck_id),
+        StarredQuizQuestion::ids_for_user_in_deck(user_id, deck_id),
+        DeckBookmark::query()
+            .filter(DeckBookmark::user_id.eq(user_id) & DeckBookmark::deck_id.eq(deck_id))
+            .exists(),
+        Source::query().filter(Source::deck_id.eq(deck_id)).exists(),
+        AiSetting::resolved(),
+    )?;
+    let ai_configured = settings.is_active_provider_configured();
+
     let deck_channel = Channel::private(format!("decks.{deck_id}"))?;
     let deck_for_prop = deck.clone();
+    let deck_for_due = deck.clone();
+    let user_for_due = user.clone();
+    let deck_for_cards = deck;
 
     Ok(inertia::render(
         "Decks/Show",
@@ -354,25 +348,30 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deck: Deck) -> l
             deck => inertia::lazy(async move || Ok::<_, laravel::Error>(deck_for_prop))
                 .live(inertia::on_channel::<DeckGenerationProgressed>(deck_channel.clone()))
                 .throttle(500.milliseconds()),
+            can,
+            author,
+            deck_tags,
+            starred_flashcard_ids,
+            starred_quiz_question_ids,
+            is_bookmarked,
+            share_token,
+            via_share_link,
+            has_sources,
+            ai_configured,
             tags => inertia::lazy(async move || Tag::list_for_user(user_id).await),
             due_count => inertia::lazy(async move || {
-                Flashcard::query()
-                    .filter(
-                        Flashcard::deck_id.eq(deck_id)
-                            & Flashcard::next_review_at.le(laravel::now().timestamp()),
-                    )
-                    .count()
-                    .await
+                FlashcardProgress::due_count_for_deck_with_limits(&user_for_due, &deck_for_due, laravel::now()).await
             })
             .live(inertia::on_channel::<DeckGenerationProgressed>(deck_channel.clone()))
             .throttle(500.milliseconds()),
             flashcards => inertia::defer(async move || {
-                Flashcard::query()
+                let cards = Flashcard::query()
                     .filter(Flashcard::deck_id.eq(deck_id))
                     .order_by(Flashcard::source_chunk_index.asc())
                     .order_by(Flashcard::id.asc())
                     .get()
-                    .await
+                    .await?;
+                FlashcardProgress::apply_for_user(user_id, &deck_for_cards, cards, laravel::now().timestamp()).await
             })
             .live(inertia::on_channel::<DeckGenerationProgressed>(deck_channel.clone()))
             .throttle(500.milliseconds()),
@@ -413,45 +412,71 @@ pub async fn update(
         .map(clean_tag_name)
         .filter(|name| !name.is_empty());
 
-    let next_tag_id: Option<Option<u64>> = if let Some(ref cleaned) = cleaned_tag_name {
+    let has_multi_tag_ids = matches!(input.tag_ids, Sometimes::Present(_));
+    let has_multi_tag_names = matches!(input.tag_names, Sometimes::Present(_));
+
+    let next_tags: Option<Vec<Tag>> = if has_multi_tag_ids || has_multi_tag_names {
+        let ids = match input.tag_ids {
+            Sometimes::Present(ids) => ids,
+            Sometimes::Missing => Vec::new(),
+        };
+        let names = match input.tag_names {
+            Sometimes::Present(names) => names,
+            Sometimes::Missing => Vec::new(),
+        };
+        Some(Tag::resolve_many_for_user(user.id, &ids, &names, None, None).await?)
+    } else if let Some(ref cleaned) = cleaned_tag_name {
         if cleaned.chars().count() > MAX_TAG_NAME_CHARS {
             invalid!(tag_name => "Tag name may not exceed 60 characters.");
         }
         let (tag, _) = Tag::find_or_create_for_user(user.id, cleaned).await?;
-        Some(Some(tag.id))
+        Some(vec![tag])
     } else {
         match input.tag_id {
             Sometimes::Present(Some(id)) => {
-                if !Tag::query()
-                    .filter(Tag::id.eq(id) & Tag::user_id.eq(user.id))
-                    .exists()
-                    .await?
-                {
+                let Some(tag) = Tag::first_where(Tag::id.eq(id) & Tag::user_id.eq(user.id)).await? else {
                     invalid!(tag_id => "Selected tag was not found.");
-                }
-                Some(Some(id))
+                };
+                Some(vec![tag])
             }
-            Sometimes::Present(None) => Some(None),
+            Sometimes::Present(None) => Some(Vec::new()),
             Sometimes::Missing => None,
         }
     };
 
     let mut query = deck.update().title(input.title).description(input.description);
 
-    if let Some(tag_id) = next_tag_id {
-        query = query.tag_id(tag_id);
+    if let Some(ref tags) = next_tags {
+        query = query.tag_id(tags.first().map(|tag| tag.id));
+    }
+
+    if let Sometimes::Present(is_public) = input.is_public {
+        query = query.is_public(is_public);
     }
 
     query.await?;
+
+    if let Some(ref tags) = next_tags {
+        Tag::sync_for_deck(&mut deck, tags).await?;
+    }
 
     inertia::flash("toast", "Deck updated.")?;
 
     Ok(Redirect::back())
 }
 
-pub async fn destroy(Authenticated(user): Authenticated<User>, deck: Deck) -> laravel::Result<Redirect> {
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    deck: Deck,
+    request: Request,
+) -> laravel::Result<Redirect> {
     user.authorize(DeckPolicy::delete, &deck).await?;
 
+    let deleted_other_users_deck = deck.user_id != user.id;
+    let deck_id = deck.id;
+    let deck_title = deck.title.clone();
+    let deck_owner_id = deck.user_id;
+    let was_public = deck.is_public;
     let workflow_run_id = deck.workflow_run_id;
     let paths: Vec<String> = Source::query()
         .filter(Source::deck_id.eq(deck.id) & Source::storage_path.is_not_null())
@@ -471,9 +496,34 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, deck: Deck) -> la
         let _ = storage::delete(&path).await;
     }
 
+    if deleted_other_users_deck {
+        AuditEntry::new(
+            "deck.deleted_by_admin",
+            AuditCategory::Moderation,
+            format!(
+                "{} deleted public deck \"{}\" (owner #{})",
+                user.email, deck_title, deck_owner_id
+            ),
+        )
+        .severity(AuditSeverity::Critical)
+        .actor(&user)
+        .target("deck", deck_id, &deck_title)
+        .request(&request)
+        .metadata(json!({
+            "owner_id": deck_owner_id,
+            "was_public": was_public,
+        }))
+        .record()
+        .await?;
+    }
+
     inertia::flash("toast", "Deck deleted.")?;
 
-    Ok(redirect!(dashboard::show))
+    if deleted_other_users_deck {
+        Ok(redirect!(public_decks::index))
+    } else {
+        Ok(redirect!(dashboard::show))
+    }
 }
 
 #[derive(Clone)]

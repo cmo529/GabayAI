@@ -1,3 +1,4 @@
+use laravel::db;
 use laravel::inertia;
 use laravel::model::update;
 use laravel::prelude::*;
@@ -40,7 +41,11 @@ pub async fn store(
     }
 
     let (tag, created) = Tag::find_or_create_for_user(user.id, &cleaned).await?;
-    let decks_count = if created { 0 } else { tag.decks().count().await? };
+    let decks_count = if created {
+        0
+    } else {
+        Tag::count_decks_for_tag(user.id, tag.id).await?
+    };
 
     Ok(Json(TagResponse {
         tag: TagSummary {
@@ -91,7 +96,22 @@ pub async fn update(
 pub async fn destroy(Authenticated(user): Authenticated<User>, tag: Tag) -> laravel::Result<Redirect> {
     user.authorize(TagPolicy::delete, &tag).await?;
 
+    let user_id = user.id;
     tag.delete().await?;
+
+    db::query!(
+        "UPDATE decks \
+         SET tag_id = ( \
+             SELECT dt.tag_id FROM deck_tag dt \
+             WHERE dt.deck_id = decks.id \
+             ORDER BY dt.tag_id ASC LIMIT 1 \
+         ) \
+         WHERE user_id = {user_id} \
+           AND tag_id IS NULL \
+           AND EXISTS (SELECT 1 FROM deck_tag dt WHERE dt.deck_id = decks.id)"
+    )
+    .update()
+    .await?;
 
     inertia::flash("toast", "Tag deleted. Any decks using it are now Untagged.")?;
 

@@ -1,7 +1,7 @@
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{User, UserSetting};
+use crate::models::{AiSetting, AiSettingPolicy, User};
 use crate::services::ollama::{OllamaModel, OllamaService};
 
 #[laravel::query]
@@ -23,7 +23,9 @@ pub async fn index(
     Query(query): Query<OllamaHealthQuery>,
     ollama: Inject<OllamaService>,
 ) -> laravel::Result<Json<OllamaHealthResponse>> {
-    let settings = UserSetting::resolved_for_user(user.id).await?;
+    user.authorize(AiSettingPolicy::manage, ()).await?;
+
+    let settings = AiSetting::resolved().await?;
     let target_url = query.base_url.unwrap_or(settings.ollama_base_url);
 
     match ollama.list_models(&target_url).await {

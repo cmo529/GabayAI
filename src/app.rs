@@ -2,10 +2,10 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
 use crate::config::workspace::Workspace;
-use crate::http::middleware::{HandleInertiaRequests, ensure_local_user};
+use crate::http::middleware::{HandleInertiaRequests, ensure_local_user, reject_suspended_user, track_user_activity};
 use crate::models::User;
 use crate::routes;
-use crate::services::{DocumentParserService, GoogleAiStudioService, OllamaService};
+use crate::services::{DocumentParserService, GoogleAiStudioService, OllamaService, OpenAiCompatibleService};
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -16,6 +16,7 @@ pub fn configure() -> ApplicationBuilder {
         .with_services(|app| {
             app.instance(OllamaService::new());
             app.instance(GoogleAiStudioService::new());
+            app.instance(OpenAiCompatibleService::new());
             app.instance(DocumentParserService::new());
         })
         .with_auth(|auth, _| {
@@ -36,6 +37,8 @@ pub fn configure() -> ApplicationBuilder {
 
             middleware.web(|web| {
                 web.append(ensure_local_user)
+                    .append(reject_suspended_user)
+                    .append(track_user_activity)
                     .append(inertia::middleware(HandleInertiaRequests));
             });
         })

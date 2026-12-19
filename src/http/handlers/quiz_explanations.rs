@@ -5,13 +5,15 @@ use laravel::model::{row, update};
 use laravel::prelude::*;
 use laravel::stream::TryStreamExt;
 
+use crate::http::handlers::shared_decks;
 use crate::models::{
-    AiProvider, Deck, DeckPolicy, QuizExplanationCache, QuizQuestion, QuizQuestionType, ResolvedAiSettings, User,
-    UserSetting,
+    AiProvider, AiSetting, Deck, DeckPolicy, QuizExplanationCache, QuizQuestion, QuizQuestionType, ResolvedAiSettings,
+    User,
 };
 use crate::services::OllamaService;
 use crate::services::ai::{ExplanationStreamFormatter, StreamDelta, SubmittedQuizAnswer, TokenUsage};
 use crate::services::google_ai_studio::{GoogleAiStudioError, GoogleAiStudioService};
+use crate::services::openai_compatible::OpenAiCompatibleService;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -22,10 +24,13 @@ pub struct ExplainQuestionInput {
     pub selected_indices: Option<Vec<u8>>,
     #[validate(max_items(8))]
     pub selected_matches: Option<Vec<usize>>,
+    #[validate(max_length(500))]
+    pub submitted_text: Option<String>,
+    pub ai_graded_correct: Option<bool>,
 }
 
 pub fn resolve_tutor_target(settings: &ResolvedAiSettings) -> (AiProvider, String) {
-    (settings.ai_provider, settings.active_default_model().to_owned())
+    (settings.ai_provider, settings.active_tutor_model().to_owned())
 }
 
 pub async fn store(
@@ -33,10 +38,14 @@ pub async fn store(
     question: QuizQuestion,
     ollama: Inject<OllamaService>,
     google_ai: Inject<GoogleAiStudioService>,
+    openai: Inject<OpenAiCompatibleService>,
+    session: Session,
     Valid(input): Valid<ExplainQuestionInput>,
 ) -> laravel::Result<Response> {
     let deck = Deck::find_or_fail(question.deck_id).await?;
-    user.authorize(DeckPolicy::view, &deck).await?;
+    let share_token = shared_decks::token_for_deck(&session, deck.id);
+    user.authorize(DeckPolicy::view_with_token, (&deck, share_token.as_deref()))
+        .await?;
 
     let answer = parse_submitted_answer(&question, &input)?;
     let answer_signature = answer.cache_signature();
@@ -59,7 +68,7 @@ pub async fn store(
         .into_response());
     }
 
-    let settings = UserSetting::resolved_for_user(user.id).await?;
+    let settings = AiSetting::resolved().await?;
     let (provider, model) = resolve_tutor_target(&settings);
 
     let mut deltas = match provider {
@@ -82,6 +91,20 @@ pub async fn store(
                 .map_err(map_ai_stream_error)?;
 
             GoogleAiStudioService::into_stream_deltas(response)
+        }
+        AiProvider::OpenAiCompatible => {
+            let response = openai
+                .start_explanation_stream(
+                    &settings.openai_base_url,
+                    settings.openai_api_key.as_deref(),
+                    &model,
+                    &question,
+                    &answer,
+                )
+                .await
+                .map_err(map_ai_stream_error)?;
+
+            OpenAiCompatibleService::into_stream_deltas(response)
         }
     };
 
@@ -167,6 +190,8 @@ fn parse_submitted_answer(
         input.selected_index,
         input.selected_indices.as_deref(),
         input.selected_matches.as_deref(),
+        input.submitted_text.as_deref(),
+        input.ai_graded_correct,
     )
 }
 
@@ -175,6 +200,8 @@ pub(crate) fn parse_submitted_answer_fields(
     selected_index: Option<u8>,
     selected_indices: Option<&[u8]>,
     selected_matches: Option<&[usize]>,
+    submitted_text: Option<&str>,
+    ai_graded_correct: Option<bool>,
 ) -> laravel::Result<SubmittedQuizAnswer> {
     match question.question_type {
         QuizQuestionType::SingleChoice | QuizQuestionType::TrueFalse => {
@@ -247,6 +274,19 @@ pub(crate) fn parse_submitted_answer_fields(
             }
 
             Ok(SubmittedQuizAnswer::Matching(matches.to_vec()))
+        }
+        QuizQuestionType::ShortAnswer => {
+            let text = submitted_text.unwrap_or("").trim().to_owned();
+            if text.is_empty() {
+                return Err(crate::services::card_json::field_error(
+                    "submitted_text",
+                    "Please enter an answer before requesting an explanation.",
+                ));
+            }
+            Ok(SubmittedQuizAnswer::ShortAnswer {
+                text,
+                ai_correct: ai_graded_correct,
+            })
         }
     }
 }

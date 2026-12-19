@@ -7,10 +7,12 @@ use laravel::stream::TryStreamExt;
 use crate::http::handlers::quiz_explanations::{
     map_ai_stream_error, parse_submitted_answer_fields, resolve_tutor_target,
 };
-use crate::models::{AiProvider, Deck, DeckPolicy, QuizQuestion, User, UserSetting};
+use crate::http::handlers::shared_decks;
+use crate::models::{AiProvider, AiSetting, Deck, DeckPolicy, QuizQuestion, User};
 use crate::services::OllamaService;
 use crate::services::ai::{QuizPerformanceItem, QuizSummaryStreamFormatter, StreamDelta};
 use crate::services::google_ai_studio::{GoogleAiStudioError, GoogleAiStudioService};
+use crate::services::openai_compatible::OpenAiCompatibleService;
 
 #[laravel::input]
 pub struct QuizSummaryAnswerInput {
@@ -22,6 +24,9 @@ pub struct QuizSummaryAnswerInput {
     pub selected_indices: Option<Vec<u8>>,
     #[validate(max_items(8))]
     pub selected_matches: Option<Vec<usize>>,
+    #[validate(max_length(500))]
+    pub submitted_text: Option<String>,
+    pub ai_graded_correct: Option<bool>,
 }
 
 #[laravel::input]
@@ -36,9 +41,13 @@ pub async fn store(
     deck: Deck,
     ollama: Inject<OllamaService>,
     google_ai: Inject<GoogleAiStudioService>,
+    openai: Inject<OpenAiCompatibleService>,
+    session: Session,
     Valid(input): Valid<SummarizeQuizInput>,
 ) -> laravel::Result<Response> {
-    user.authorize(DeckPolicy::view, &deck).await?;
+    let share_token = shared_decks::token_for_deck(&session, deck.id);
+    user.authorize(DeckPolicy::view_with_token, (&deck, share_token.as_deref()))
+        .await?;
 
     let deck_questions = QuizQuestion::query()
         .filter(QuizQuestion::deck_id.eq(deck.id))
@@ -69,13 +78,15 @@ pub async fn store(
             item.selected_index,
             item.selected_indices.as_deref(),
             item.selected_matches.as_deref(),
+            item.submitted_text.as_deref(),
+            item.ai_graded_correct,
         )?;
 
         performance_items.push(QuizPerformanceItem::from_question_and_answer(question, &answer));
     }
 
     let has_wrong = performance_items.iter().any(|item| !item.is_correct);
-    let settings = UserSetting::resolved_for_user(user.id).await?;
+    let settings = AiSetting::resolved().await?;
     let (provider, model) = resolve_tutor_target(&settings);
 
     let mut deltas = match provider {
@@ -98,6 +109,20 @@ pub async fn store(
                 .map_err(map_ai_stream_error)?;
 
             GoogleAiStudioService::into_stream_deltas(response)
+        }
+        AiProvider::OpenAiCompatible => {
+            let response = openai
+                .start_quiz_summary_stream(
+                    &settings.openai_base_url,
+                    settings.openai_api_key.as_deref(),
+                    &model,
+                    &deck.title,
+                    &performance_items,
+                )
+                .await
+                .map_err(map_ai_stream_error)?;
+
+            OpenAiCompatibleService::into_stream_deltas(response)
         }
     };
 

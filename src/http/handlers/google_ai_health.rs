@@ -1,7 +1,7 @@
 use laravel::prelude::*;
 use serde::Serialize;
 
-use crate::models::{User, UserSetting};
+use crate::models::{AiSetting, AiSettingPolicy, User};
 use crate::services::google_ai_studio::{GoogleAiModel, GoogleAiStudioService};
 
 #[laravel::input]
@@ -24,7 +24,9 @@ pub async fn store(
     google_ai: Inject<GoogleAiStudioService>,
     Valid(input): Valid<CheckGoogleAiInput>,
 ) -> laravel::Result<Json<GoogleAiHealthResponse>> {
-    let settings = UserSetting::resolved_for_user(user.id).await?;
+    user.authorize(AiSettingPolicy::manage, ()).await?;
+
+    let settings = AiSetting::resolved().await?;
 
     let submitted_key = input
         .api_key

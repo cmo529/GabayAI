@@ -10,7 +10,7 @@ pub fn routes(channel: &mut Channels) {
 }
 
 async fn authorize_deck(deck: Deck, Authenticated(user): Authenticated<User>) -> bool {
-    deck.user_id == user.id
+    deck.is_public || deck.user_id == user.id
 }
 
 async fn authorize_user(Params(user_id): Params<u64>, Authenticated(user): Authenticated<User>) -> bool {
