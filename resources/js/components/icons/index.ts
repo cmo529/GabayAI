@@ -318,6 +318,17 @@ export const Globe = createAnimatedIcon('Globe', 'la-globe', [
     { tag: 'path', attrs: { d: 'M2 12h20', key: 'globe-equator' } },
 ]);
 
+export const Heart = createAnimatedIcon('Heart', 'la-part', [
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-part',
+            d: 'M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z',
+            key: 'hrt-1',
+        },
+    },
+]);
+
 export const HelpCircle = createAnimatedIcon('HelpCircle', 'la-help-circle', [
     { tag: 'circle', attrs: { cx: '12', cy: '12', r: '10', key: '1mglay' } },
     {
@@ -613,6 +624,19 @@ export const Shuffle = createAnimatedIcon('Shuffle', 'la-part', [
     { tag: 'path', attrs: { d: 'M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45', key: 'shuf-5' } },
 ]);
 
+export const Skull = createAnimatedIcon('Skull', 'la-part', [
+    { tag: 'path', attrs: { d: 'm12.5 17-.5-1-.5 1h1z', key: 'skl-1' } },
+    {
+        tag: 'path',
+        attrs: {
+            d: 'M15 22a1 1 0 0 0 1-1v-1a2 2 0 0 0 1.56-3.25 8 8 0 1 0-11.12 0A2 2 0 0 0 8 20v1a1 1 0 0 0 1 1z',
+            key: 'skl-2',
+        },
+    },
+    { tag: 'circle', attrs: { cx: '15', cy: '12', r: '1', key: 'skl-3' } },
+    { tag: 'circle', attrs: { cx: '9', cy: '12', r: '1', key: 'skl-4' } },
+]);
+
 export const SlidersHorizontal = createAnimatedIcon('SlidersHorizontal', 'la-part', [
     { tag: 'line', attrs: { x1: '21', x2: '14', y1: '4', y2: '4', key: 'sh-1' } },
     { tag: 'line', attrs: { x1: '10', x2: '3', y1: '4', y2: '4', key: 'sh-2' } },
@@ -655,6 +679,17 @@ export const Sun = createAnimatedIcon('Sun', 'la-sun', [
     { tag: 'path', attrs: { class: 'la-ray la-ray-6', d: 'm6.34 17.66-1.41 1.41', key: '1m8zz5' } },
     { tag: 'path', attrs: { class: 'la-ray la-ray-7', d: 'M2 12h2', key: '1t8f8n' } },
     { tag: 'path', attrs: { class: 'la-ray la-ray-8', d: 'm4.93 4.93 1.41 1.41', key: '149t6j' } },
+]);
+
+export const Swords = createAnimatedIcon('Swords', 'la-part', [
+    { tag: 'path', attrs: { d: 'M14.5 17.5 3 6V3h3l11.5 11.5', key: 'swd-1' } },
+    { tag: 'path', attrs: { d: 'M13 19l6-6', key: 'swd-2' } },
+    { tag: 'path', attrs: { d: 'M16 16l4 4', key: 'swd-3' } },
+    { tag: 'path', attrs: { d: 'M19 21l2-2', key: 'swd-4' } },
+    { tag: 'path', attrs: { d: 'M14.5 6.5 18 3h3v3l-3.5 3.5', key: 'swd-5' } },
+    { tag: 'path', attrs: { d: 'M5 14l4 4', key: 'swd-6' } },
+    { tag: 'path', attrs: { d: 'M7 17l-3 3', key: 'swd-7' } },
+    { tag: 'path', attrs: { d: 'M3 19l2 2', key: 'swd-8' } },
 ]);
 
 export const Tag = createAnimatedIcon('Tag', 'la-tag', [
@@ -703,6 +738,15 @@ export const Trash2 = createAnimatedIcon('Trash2', 'la-trash', [
 export const TrendingUp = createAnimatedIcon('TrendingUp', 'la-part', [
     { tag: 'path', attrs: { d: 'm22 7-8.5 8.5-5-5L2 17', key: 'tup-1' } },
     { tag: 'path', attrs: { d: 'M16 7h6v6', key: 'tup-2' } },
+]);
+
+export const Trophy = createAnimatedIcon('Trophy', 'la-part', [
+    { tag: 'path', attrs: { d: 'M6 9H4.5a2.5 2.5 0 0 1 0-5H6', key: 'trp-1' } },
+    { tag: 'path', attrs: { d: 'M18 9h1.5a2.5 2.5 0 0 0 0-5H18', key: 'trp-2' } },
+    { tag: 'path', attrs: { d: 'M4 22h16', key: 'trp-3' } },
+    { tag: 'path', attrs: { d: 'M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22', key: 'trp-4' } },
+    { tag: 'path', attrs: { d: 'M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22', key: 'trp-5' } },
+    { tag: 'path', attrs: { d: 'M18 2H6v7a6 6 0 0 0 12 0V2Z', key: 'trp-6' } },
 ]);
 
 export const Undo2 = createAnimatedIcon('Undo2', 'la-rotate-ccw', [
@@ -820,6 +864,17 @@ export const XCircle = createAnimatedIcon('XCircle', 'la-x-circle', [
     { tag: 'circle', attrs: { class: 'la-circle', cx: '12', cy: '12', r: '10', key: '1mglay' } },
     { tag: 'path', attrs: { class: 'la-stroke-1', d: 'm15 9-6 6', pathLength: 1, key: '1uzhvr' } },
     { tag: 'path', attrs: { class: 'la-stroke-2', d: 'm9 9 6 6', pathLength: 1, key: 'z0biqf' } },
+]);
+
+export const Zap = createAnimatedIcon('Zap', 'la-part', [
+    {
+        tag: 'path',
+        attrs: {
+            class: 'la-part',
+            d: 'M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z',
+            key: 'zap-1',
+        },
+    },
 ]);
 
 export const Printer = createAnimatedIcon('Printer', 'la-part', [
