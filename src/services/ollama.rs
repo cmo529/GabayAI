@@ -10,13 +10,18 @@ use serde_json::{Value, json};
 
 use crate::models::{GenerationMode, QuizQuestion};
 use crate::services::ai::{
-    EXPLANATION_SYSTEM_PROMPT, ImageInput, QUIZ_SUMMARY_SYSTEM_PROMPT, QuizPerformanceItem, StreamDelta,
-    SubmittedQuizAnswer, TokenUsage, explanation_max_output_tokens, explanation_schema, explanation_user_prompt,
-    invalid_json_retry_prompt, quiz_summary_max_output_tokens, quiz_summary_schema, quiz_summary_user_prompt,
-    strip_code_fences, study_material_photo_user_prompt, study_material_system_prompt, study_material_user_prompt,
-    truncate_error_body, validate_and_normalize,
+    CoverageGap, EXPLANATION_SYSTEM_PROMPT, GenerationOptions, ImageInput, QUIZ_SUMMARY_SYSTEM_PROMPT,
+    QuizPerformanceItem, SHORT_ANSWER_GRADING_SYSTEM_PROMPT, ShortAnswerGradeResult, StreamDelta, SubmittedQuizAnswer,
+    TokenUsage, TutorMessage, TutorRole, assess_lecture_quiz_quality, coverage_expansion_prompt, detect_coverage_gap,
+    explanation_max_output_tokens, explanation_schema, explanation_user_prompt, invalid_json_retry_prompt,
+    merge_chunk_materials, quality_refinement_retry_prompt, quiz_summary_max_output_tokens, quiz_summary_schema,
+    quiz_summary_user_prompt, short_answer_grading_schema, short_answer_grading_user_prompt, strip_code_fences,
+    study_material_photo_user_prompt_with_options, study_material_system_prompt_for,
+    study_material_user_prompt_with_options, truncate_error_body, validate_and_normalize,
+    validate_and_normalize_supplement,
 };
 pub use crate::services::ai::{GeneratedChunkMaterial, GeneratedFlashcard, GeneratedQuizQuestion};
+use crate::services::study_analyzer::{ChunkAnalysisContext, SourceProfile, analyze_chunk_standalone};
 
 #[derive(Debug, thiserror::Error, Status)]
 pub enum OllamaError {
@@ -183,10 +188,68 @@ impl OllamaService {
         total_chunks: usize,
         mode: GenerationMode,
     ) -> Result<(GeneratedChunkMaterial, TokenUsage), OllamaError> {
-        let user_prompt = study_material_user_prompt(chunk_text, chunk_index, total_chunks, mode);
+        let context = analyze_chunk_standalone(chunk_text);
+        self.generate_study_material_with_context_and_usage(
+            base_url,
+            model,
+            chunk_text,
+            chunk_index,
+            total_chunks,
+            mode,
+            &context,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_study_material_with_context_and_usage(
+        &self,
+        base_url: &str,
+        model: &str,
+        chunk_text: &str,
+        chunk_index: usize,
+        total_chunks: usize,
+        mode: GenerationMode,
+        context: &ChunkAnalysisContext,
+    ) -> Result<(GeneratedChunkMaterial, TokenUsage), OllamaError> {
+        self.generate_study_material_with_options_and_usage(
+            base_url,
+            model,
+            chunk_text,
+            chunk_index,
+            total_chunks,
+            mode,
+            context,
+            &GenerationOptions::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_study_material_with_options_and_usage(
+        &self,
+        base_url: &str,
+        model: &str,
+        chunk_text: &str,
+        chunk_index: usize,
+        total_chunks: usize,
+        mode: GenerationMode,
+        context: &ChunkAnalysisContext,
+        options: &GenerationOptions,
+    ) -> Result<(GeneratedChunkMaterial, TokenUsage), OllamaError> {
+        let user_prompt =
+            study_material_user_prompt_with_options(chunk_text, chunk_index, total_chunks, mode, context, options);
         let user_message = json!({ "role": "user", "content": user_prompt });
-        self.execute_study_material_chat(base_url, model, user_message, mode, false)
-            .await
+        self.execute_study_material_chat(
+            base_url,
+            model,
+            user_message,
+            mode,
+            false,
+            context.effective_profile(),
+            Some((chunk_text, context)),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -228,19 +291,47 @@ impl OllamaService {
         total_batches: usize,
         mode: GenerationMode,
     ) -> Result<(GeneratedChunkMaterial, TokenUsage), OllamaError> {
+        self.generate_study_material_from_images_with_options_and_usage(
+            base_url,
+            model,
+            images,
+            photo_start_index,
+            total_photos,
+            batch_index,
+            total_batches,
+            mode,
+            &GenerationOptions::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_study_material_from_images_with_options_and_usage(
+        &self,
+        base_url: &str,
+        model: &str,
+        images: &[ImageInput],
+        photo_start_index: usize,
+        total_photos: usize,
+        batch_index: usize,
+        total_batches: usize,
+        mode: GenerationMode,
+        options: &GenerationOptions,
+    ) -> Result<(GeneratedChunkMaterial, TokenUsage), OllamaError> {
         if images.is_empty() {
             return Err(OllamaError::InvalidContent {
                 reason: "No photos provided for study material generation.".to_owned(),
             });
         }
 
-        let user_prompt = study_material_photo_user_prompt(
+        let user_prompt = study_material_photo_user_prompt_with_options(
             photo_start_index,
             images.len(),
             total_photos,
             batch_index,
             total_batches,
             mode,
+            options,
         );
         let encoded_images: Vec<String> = images.iter().map(|img| STANDARD.encode(&img.bytes)).collect();
         let user_message = json!({
@@ -249,10 +340,11 @@ impl OllamaService {
             "images": encoded_images,
         });
 
-        self.execute_study_material_chat(base_url, model, user_message, mode, true)
+        self.execute_study_material_chat(base_url, model, user_message, mode, true, SourceProfile::Mixed, None)
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_study_material_chat(
         &self,
         base_url: &str,
@@ -260,14 +352,20 @@ impl OllamaService {
         user_message: Value,
         mode: GenerationMode,
         has_images: bool,
+        profile: SourceProfile,
+        quality_check_input: Option<(&str, &ChunkAnalysisContext)>,
     ) -> Result<(GeneratedChunkMaterial, TokenUsage), OllamaError> {
         let base = Self::normalize_base_url(base_url)?;
         let timeout = laravel::config().section::<crate::config::services::Ollama>().timeout;
 
-        let system_prompt = study_material_system_prompt(mode);
+        let system_prompt = study_material_system_prompt_for(mode, profile);
         let schema = Self::study_material_schema(mode);
 
         let mut last_error: Option<OllamaError> = None;
+        let mut fallback_valid: Option<(GeneratedChunkMaterial, TokenUsage)> = None;
+        let mut merge_base: Option<(GeneratedChunkMaterial, TokenUsage)> = None;
+        let mut pending_quality_critique: Option<String> = None;
+        let mut pending_coverage_gap: Option<CoverageGap> = None;
 
         for attempt in 0..2 {
             let mut messages = vec![
@@ -275,12 +373,39 @@ impl OllamaService {
                 user_message.clone(),
             ];
 
-            if let Some(prev_err) = &last_error {
+            if let Some(gap) = &pending_coverage_gap
+                && let Some((_, context)) = quality_check_input
+            {
+                messages.push(json!({
+                    "role": "user",
+                    "content": coverage_expansion_prompt(gap, context, mode, None)
+                }));
+            } else if let Some(critique) = &pending_quality_critique
+                && let Some((_, context)) = quality_check_input
+            {
+                messages.push(json!({
+                    "role": "user",
+                    "content": quality_refinement_retry_prompt(critique, context, mode)
+                }));
+            } else if let Some(prev_err) = &last_error {
                 messages.push(json!({
                     "role": "user",
                     "content": invalid_json_retry_prompt(prev_err, mode)
                 }));
             }
+
+            let temperature = if attempt == 0 {
+                match profile {
+                    SourceProfile::QuizBank => 0.15,
+                    SourceProfile::LectureDocument | SourceProfile::Mixed => 0.3,
+                }
+            } else if pending_coverage_gap.is_some() {
+                0.35
+            } else if pending_quality_critique.is_some() {
+                0.2
+            } else {
+                0.0
+            };
 
             let response = client::base_url(&base)
                 .accept_json()
@@ -294,14 +419,26 @@ impl OllamaService {
                     "stream": false,
                     "format": schema,
                     "options": {
-                        "temperature": if attempt == 0 { 0.2 } else { 0.0 }
+                        "temperature": temperature
                     },
                     "messages": messages,
                 }))
-                .await
-                .map_err(|err| classify_http_error_with_images(&base, model, err, has_images))?;
+                .await;
+
+            let response = match response {
+                Ok(resp) => resp,
+                Err(err) => {
+                    if let Some(base_result) = merge_base.or(fallback_valid) {
+                        return Ok(base_result);
+                    }
+                    return Err(classify_http_error_with_images(&base, model, err, has_images));
+                }
+            };
 
             if response.failed() {
+                if let Some(base_result) = merge_base.or(fallback_valid) {
+                    return Ok(base_result);
+                }
                 return Err(classify_status_error(
                     response.status().as_u16(),
                     &response.text(),
@@ -324,16 +461,57 @@ impl OllamaService {
             let raw_content = strip_code_fences(chat.message.content.trim());
 
             match serde_json::from_str::<GeneratedChunkMaterial>(raw_content) {
-                Ok(material) => match validate_and_normalize(material, mode) {
-                    Ok(valid) => return Ok((valid, usage)),
-                    Err(reason) => last_error = Some(OllamaError::InvalidContent { reason }),
-                },
+                Ok(material) => {
+                    if let Some((base_material, mut base_usage)) = merge_base.take() {
+                        return match validate_and_normalize_supplement(material, mode) {
+                            Ok(supplement) => {
+                                base_usage.add(usage);
+                                Ok((merge_chunk_materials(base_material, supplement, mode), base_usage))
+                            }
+                            Err(_) => Ok((base_material, base_usage)),
+                        };
+                    }
+
+                    match validate_and_normalize(material, mode) {
+                        Ok(valid) => {
+                            if attempt == 0
+                                && let Some((chunk_text, context)) = quality_check_input
+                            {
+                                if let Some(critique) = assess_lecture_quiz_quality(chunk_text, context, &valid, mode) {
+                                    fallback_valid = Some((valid, usage));
+                                    pending_quality_critique = Some(critique);
+                                    last_error = None;
+                                    continue;
+                                }
+                                if let Some(gap) = detect_coverage_gap(chunk_text, context, &valid, mode, None) {
+                                    merge_base = Some((valid, usage));
+                                    pending_coverage_gap = Some(gap);
+                                    last_error = None;
+                                    continue;
+                                }
+                            }
+                            if let Some((ref fb, _)) = fallback_valid
+                                && let Some((chunk_text, context)) = quality_check_input
+                                && valid.quiz_questions.len() < fb.quiz_questions.len()
+                                && assess_lecture_quiz_quality(chunk_text, context, &valid, mode).is_some()
+                            {
+                                return Ok(fallback_valid.expect("checked Some"));
+                            }
+                            return Ok((valid, usage));
+                        }
+                        Err(reason) => last_error = Some(OllamaError::InvalidContent { reason }),
+                    }
+                }
                 Err(err) => {
                     last_error = Some(OllamaError::MalformedJson {
                         message: err.to_string(),
                     });
                 }
             }
+        }
+
+        if let Some(base_result) = merge_base.or(fallback_valid) {
+            return Ok(base_result);
         }
 
         Err(last_error.unwrap_or_else(|| OllamaError::InvalidContent {
@@ -436,6 +614,102 @@ impl OllamaService {
         }
 
         Ok(response)
+    }
+
+    pub async fn start_chat_stream(
+        &self,
+        base_url: &str,
+        model: &str,
+        system_prompt: &str,
+        messages: &[TutorMessage],
+    ) -> Result<StreamedResponse, OllamaError> {
+        let base = Self::normalize_base_url(base_url)?;
+        let mut payload_messages = Vec::with_capacity(1 + messages.len());
+        payload_messages.push(json!({ "role": "system", "content": system_prompt }));
+        for msg in messages {
+            let role = match msg.role {
+                TutorRole::User => "user",
+                TutorRole::Assistant => "assistant",
+            };
+            payload_messages.push(json!({ "role": role, "content": msg.content }));
+        }
+
+        let response = client::base_url(&base)
+            .accept_json()
+            .timeout(90.seconds())
+            .post("/api/chat")
+            .json(json!({
+                "model": model,
+                "stream": true,
+                "options": {
+                    "temperature": 0.35,
+                    "num_predict": 500
+                },
+                "messages": payload_messages,
+            }))
+            .stream()
+            .await
+            .map_err(|err| classify_http_error(&base, model, err))?;
+
+        if response.failed() {
+            let status = response.status().as_u16();
+            let body = match response.into_response().await {
+                Ok(buffered) => buffered.text().into_owned(),
+                Err(_) => "Ollama rejected streaming request".to_owned(),
+            };
+
+            return Err(classify_status_error(status, &body, model, false));
+        }
+
+        Ok(response)
+    }
+
+    pub async fn grade_short_answer(
+        &self,
+        base_url: &str,
+        model: &str,
+        question: &QuizQuestion,
+        submitted_answer: &str,
+    ) -> Result<ShortAnswerGradeResult, OllamaError> {
+        let base = Self::normalize_base_url(base_url)?;
+        let prompt = short_answer_grading_user_prompt(question, submitted_answer);
+
+        let response = client::base_url(&base)
+            .accept_json()
+            .timeout(30.seconds())
+            .post("/api/chat")
+            .json(json!({
+                "model": model,
+                "stream": false,
+                "format": short_answer_grading_schema(),
+                "options": {
+                    "temperature": 0.0,
+                    "num_predict": 120
+                },
+                "messages": [
+                    { "role": "system", "content": SHORT_ANSWER_GRADING_SYSTEM_PROMPT },
+                    { "role": "user", "content": prompt }
+                ]
+            }))
+            .await
+            .map_err(|err| classify_http_error(&base, model, err))?;
+
+        if response.failed() {
+            return Err(classify_status_error(
+                response.status().as_u16(),
+                &response.text(),
+                model,
+                false,
+            ));
+        }
+
+        let chat: ChatResponse = response.json().map_err(|err| OllamaError::MalformedJson {
+            message: err.to_string(),
+        })?;
+        let cleaned = strip_code_fences(chat.message.content.trim());
+        serde_json::from_str::<ShortAnswerGradeResult>(cleaned).map_err(|err| OllamaError::MalformedJson {
+            message: err.to_string(),
+        })
     }
 
     pub fn into_text_deltas(response: StreamedResponse) -> Pin<Box<dyn Stream<Item = laravel::Result<String>> + Send>> {
@@ -542,7 +816,7 @@ impl OllamaService {
                 "properties": {
                     "question_type": {
                         "type": "string",
-                        "enum": ["single_choice", "multiple_select", "true_false", "matching"]
+                        "enum": ["single_choice", "multiple_select", "true_false", "matching", "short_answer"]
                     },
                     "question": { "type": "string", "minLength": 1 },
                     "options": {
@@ -571,6 +845,11 @@ impl OllamaService {
                                 "right": { "type": "string", "minLength": 1 }
                             }
                         }
+                    },
+                    "accepted_answers": {
+                        "type": "array",
+                        "maxItems": 6,
+                        "items": { "type": "string", "minLength": 1 }
                     },
                     "rationale": { "type": "string", "minLength": 1 }
                 }

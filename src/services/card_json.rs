@@ -22,9 +22,13 @@ const MAX_QUIZ_OPTIONS: usize = 6;
 const MIN_MULTIPLE_SELECT_OPTIONS: usize = 3;
 const MIN_MATCHING_PAIRS: usize = 2;
 const MAX_MATCHING_PAIRS: usize = 8;
+const MIN_ACCEPTED_ANSWERS: usize = 1;
+const MAX_ACCEPTED_ANSWERS: usize = 10;
+const MAX_ACCEPTED_ANSWER_CHARS: usize = 200;
 const MAX_QUESTION_CHARS: usize = 2_000;
 const MAX_OPTION_CHARS: usize = 1_000;
 const MAX_RATIONALE_CHARS: usize = 5_000;
+const MAX_SOURCE_CITATION_CHARS: usize = 120;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CardExportPayload {
@@ -49,6 +53,8 @@ pub struct TransferCard {
     pub hint: Option<String>,
     #[serde(default)]
     pub explanation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_citation: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,8 +70,12 @@ pub struct TransferQuizQuestion {
     pub correct_indices: Vec<i16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matching_pairs: Vec<MatchingPair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_answers: Vec<String>,
     #[serde(default)]
     pub rationale: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_citation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +114,8 @@ struct RawTransferCard {
     hint: Option<String>,
     #[serde(default)]
     explanation: Option<String>,
+    #[serde(default)]
+    source_citation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,8 +132,12 @@ struct RawTransferQuizQuestion {
     correct_indices: Option<Vec<i64>>,
     #[serde(default, alias = "pairs")]
     matching_pairs: Option<Vec<RawMatchingPair>>,
+    #[serde(default, alias = "answers")]
+    accepted_answers: Option<Vec<String>>,
     #[serde(default)]
     rationale: Option<String>,
+    #[serde(default)]
+    source_citation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +178,7 @@ pub fn serialize_deck_cards(
                 back: card.back.clone(),
                 hint: card.hint.clone(),
                 explanation: card.explanation.clone(),
+                source_citation: card.source_citation.clone(),
             })
             .collect(),
         quiz_questions: quiz_questions
@@ -174,7 +191,20 @@ pub fn serialize_deck_cards(
                     correct_index: None,
                     correct_indices: Vec::new(),
                     matching_pairs: question.matching_pairs.0.clone(),
+                    accepted_answers: Vec::new(),
                     rationale: question.rationale.clone(),
+                    source_citation: question.source_citation.clone(),
+                },
+                QuizQuestionType::ShortAnswer => TransferQuizQuestion {
+                    question_type: QuizQuestionType::ShortAnswer,
+                    question: question.question.clone(),
+                    options: Vec::new(),
+                    correct_index: None,
+                    correct_indices: Vec::new(),
+                    matching_pairs: Vec::new(),
+                    accepted_answers: question.accepted_answers.0.clone(),
+                    rationale: question.rationale.clone(),
+                    source_citation: question.source_citation.clone(),
                 },
                 QuizQuestionType::MultipleSelect => {
                     let indices: Vec<i16> = question
@@ -189,7 +219,9 @@ pub fn serialize_deck_cards(
                         correct_index: None,
                         correct_indices: indices,
                         matching_pairs: Vec::new(),
+                        accepted_answers: Vec::new(),
                         rationale: question.rationale.clone(),
+                        source_citation: question.source_citation.clone(),
                     }
                 }
                 QuizQuestionType::SingleChoice | QuizQuestionType::TrueFalse => {
@@ -206,7 +238,9 @@ pub fn serialize_deck_cards(
                         correct_index: Some(first),
                         correct_indices: indices,
                         matching_pairs: Vec::new(),
+                        accepted_answers: Vec::new(),
                         rationale: question.rationale.clone(),
+                        source_citation: question.source_citation.clone(),
                     }
                 }
             })
@@ -235,6 +269,111 @@ pub async fn parse_uploaded_or_pasted(
     let parsed = parse_cards_json(&raw).map_err(|message| field_error("cards_json", message))?;
 
     Ok((parsed, None))
+}
+
+pub async fn parse_uploaded_or_pasted_any(
+    cards_file: Option<UploadedFile>,
+    cards_json: Option<String>,
+    cards_text: Option<String>,
+    format: Option<&str>,
+) -> laravel::Result<(ParsedCardImport, Option<String>, &'static str)> {
+    let explicit_format = match format.map(str::trim).filter(|f| !f.is_empty()) {
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "json" => Some(ImportPayloadKind::Json),
+            "csv" => Some(ImportPayloadKind::Tabular(
+                crate::services::card_tabular::TabularFormat::Csv,
+            )),
+            "tsv" => Some(ImportPayloadKind::Tabular(
+                crate::services::card_tabular::TabularFormat::Tsv,
+            )),
+            "anki" => Some(ImportPayloadKind::Tabular(
+                crate::services::card_tabular::TabularFormat::AnkiTsv,
+            )),
+            _ => {
+                return Err(field_error(
+                    "format",
+                    "Unsupported import format. Use json, csv, tsv, or anki.",
+                ));
+            }
+        },
+        None => None,
+    };
+
+    if let Some(file) = cards_file {
+        let filename = file.client_name().to_owned();
+        let ext = file.client_extension().map(str::to_ascii_lowercase).unwrap_or_default();
+        let bytes = file.bytes().await?;
+        let raw = std::str::from_utf8(&bytes)
+            .map_err(|_| field_error("cards_file", "The uploaded file must be valid UTF-8 text."))?;
+
+        let kind = explicit_format.unwrap_or(match ext.as_str() {
+            "csv" => ImportPayloadKind::Tabular(crate::services::card_tabular::TabularFormat::Csv),
+            "tsv" | "txt" => ImportPayloadKind::Tabular(crate::services::card_tabular::TabularFormat::Tsv),
+            _ => ImportPayloadKind::Json,
+        });
+
+        return match kind {
+            ImportPayloadKind::Json => {
+                let parsed = parse_cards_json(raw).map_err(|msg| field_error("cards_file", msg))?;
+                Ok((parsed, Some(filename), "json-import"))
+            }
+            ImportPayloadKind::Tabular(tab_fmt) => {
+                let parsed = crate::services::card_tabular::parse_tabular_cards(raw, Some(tab_fmt))
+                    .map_err(|msg| field_error("cards_file", msg))?;
+                Ok((parsed, Some(filename), tab_fmt.import_source_label()))
+            }
+        };
+    }
+
+    if let Some(raw_json) = cards_json {
+        let kind = explicit_format.unwrap_or(ImportPayloadKind::Json);
+        return match kind {
+            ImportPayloadKind::Json => {
+                let parsed = parse_cards_json(&raw_json).map_err(|msg| field_error("cards_json", msg))?;
+                Ok((parsed, None, "json-import"))
+            }
+            ImportPayloadKind::Tabular(tab_fmt) => {
+                let parsed = crate::services::card_tabular::parse_tabular_cards(&raw_json, Some(tab_fmt))
+                    .map_err(|msg| field_error("cards_json", msg))?;
+                Ok((parsed, None, tab_fmt.import_source_label()))
+            }
+        };
+    }
+
+    let raw_text = cards_text.ok_or_else(|| field_error("cards_json", "Please upload a file or paste study cards."))?;
+    let trimmed = raw_text.trim_start_matches('\u{feff}').trim();
+
+    let kind = explicit_format.unwrap_or_else(|| {
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            ImportPayloadKind::Json
+        } else {
+            ImportPayloadKind::Tabular(crate::services::card_tabular::TabularFormat::Tsv)
+        }
+    });
+
+    match kind {
+        ImportPayloadKind::Json => {
+            let parsed = parse_cards_json(&raw_text).map_err(|msg| field_error("cards_text", msg))?;
+            Ok((parsed, None, "json-import"))
+        }
+        ImportPayloadKind::Tabular(tab_fmt) => {
+            let parsed =
+                crate::services::card_tabular::parse_tabular_cards(&raw_text, explicit_format.and(Some(tab_fmt)))
+                    .map_err(|msg| field_error("cards_text", msg))?;
+            let label = if raw_text.contains('\t') {
+                "tsv-import"
+            } else {
+                "csv-import"
+            };
+            Ok((parsed, None, label))
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImportPayloadKind {
+    Json,
+    Tabular(crate::services::card_tabular::TabularFormat),
 }
 
 pub fn parse_cards_json(raw: &str) -> Result<ParsedCardImport, String> {
@@ -343,11 +482,21 @@ pub fn import_summary(card_count: usize, quiz_count: usize, deck_title: &str) ->
 
 pub fn filename_stem_title(filename: &str) -> Option<String> {
     let base = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
-    let stem = base
-        .strip_suffix(".json")
-        .or_else(|| base.strip_suffix(".JSON"))
+    let stem = [".json", ".csv", ".tsv", ".txt"]
+        .into_iter()
+        .find_map(|ext| {
+            let lower = base.to_ascii_lowercase();
+            if lower.ends_with(ext) {
+                Some(&base[..base.len() - ext.len()])
+            } else {
+                None
+            }
+        })
         .unwrap_or(base);
-    let stem = stem.strip_suffix("-cards").unwrap_or(stem);
+    let stem = stem
+        .strip_suffix("-cards")
+        .or_else(|| stem.strip_suffix("-anki"))
+        .unwrap_or(stem);
     let cleaned = stem.replace(['_', '-'], " ").squish();
 
     if cleaned.is_empty() { None } else { Some(cleaned) }
@@ -403,11 +552,15 @@ fn validate_cards(raw_cards: Vec<RawTransferCard>) -> Result<Vec<TransferCard>, 
             ));
         }
 
+        let source_citation =
+            normalize_optional(raw_card.source_citation).map(|s| s.chars().take(MAX_SOURCE_CITATION_CHARS).collect());
+
         cards.push(TransferCard {
             front,
             back,
             hint,
             explanation,
+            source_citation,
         });
     }
 
@@ -441,10 +594,19 @@ fn validate_quiz_questions(raw_questions: Vec<RawTransferQuizQuestion>) -> Resul
             ));
         }
 
+        let source_citation = normalize_optional(raw_question.source_citation)
+            .map(|s| s.chars().take(MAX_SOURCE_CITATION_CHARS).collect());
+
         let question_type = match raw_question.question_type {
             Some(kind) => kind,
             None => {
                 if raw_question
+                    .accepted_answers
+                    .as_ref()
+                    .is_some_and(|answers| !answers.is_empty())
+                {
+                    QuizQuestionType::ShortAnswer
+                } else if raw_question
                     .matching_pairs
                     .as_ref()
                     .is_some_and(|pairs| !pairs.is_empty())
@@ -479,7 +641,9 @@ fn validate_quiz_questions(raw_questions: Vec<RawTransferQuizQuestion>) -> Resul
                     correct_index: Some(idx),
                     correct_indices: vec![idx],
                     matching_pairs: Vec::new(),
+                    accepted_answers: Vec::new(),
                     rationale,
+                    source_citation,
                 }
             }
             QuizQuestionType::MultipleSelect => {
@@ -498,7 +662,9 @@ fn validate_quiz_questions(raw_questions: Vec<RawTransferQuizQuestion>) -> Resul
                     correct_index: None,
                     correct_indices: indices,
                     matching_pairs: Vec::new(),
+                    accepted_answers: Vec::new(),
                     rationale,
+                    source_citation,
                 }
             }
             QuizQuestionType::TrueFalse => {
@@ -536,7 +702,9 @@ fn validate_quiz_questions(raw_questions: Vec<RawTransferQuizQuestion>) -> Resul
                     correct_index: Some(idx),
                     correct_indices: vec![idx],
                     matching_pairs: Vec::new(),
+                    accepted_answers: Vec::new(),
                     rationale,
+                    source_citation,
                 }
             }
             QuizQuestionType::Matching => {
@@ -595,7 +763,53 @@ fn validate_quiz_questions(raw_questions: Vec<RawTransferQuizQuestion>) -> Resul
                     correct_index: None,
                     correct_indices: Vec::new(),
                     matching_pairs,
+                    accepted_answers: Vec::new(),
                     rationale,
+                    source_citation,
+                }
+            }
+            QuizQuestionType::ShortAnswer => {
+                let raw_answers = raw_question.accepted_answers.ok_or_else(|| {
+                    format!("Quiz question #{number} (short_answer) is missing an \"accepted_answers\" array.")
+                })?;
+
+                let mut seen = HashSet::new();
+                let mut accepted_answers = Vec::with_capacity(raw_answers.len());
+                for (ans_idx, ans) in raw_answers.into_iter().enumerate() {
+                    let trimmed = ans.trim();
+                    if trimmed.is_empty() {
+                        return Err(format!(
+                            "Quiz question #{number} accepted answer #{} cannot be empty.",
+                            ans_idx + 1
+                        ));
+                    }
+                    if trimmed.chars().count() > MAX_ACCEPTED_ANSWER_CHARS {
+                        return Err(format!(
+                            "Quiz question #{number} accepted answer #{} exceeds the {MAX_ACCEPTED_ANSWER_CHARS}-character limit.",
+                            ans_idx + 1
+                        ));
+                    }
+                    if seen.insert(trimmed.to_ascii_lowercase()) {
+                        accepted_answers.push(trimmed.to_owned());
+                    }
+                }
+
+                if accepted_answers.len() < MIN_ACCEPTED_ANSWERS || accepted_answers.len() > MAX_ACCEPTED_ANSWERS {
+                    return Err(format!(
+                        "Quiz question #{number} (short_answer) must have between {MIN_ACCEPTED_ANSWERS} and {MAX_ACCEPTED_ANSWERS} accepted answers."
+                    ));
+                }
+
+                TransferQuizQuestion {
+                    question_type: QuizQuestionType::ShortAnswer,
+                    question,
+                    options: Vec::new(),
+                    correct_index: None,
+                    correct_indices: Vec::new(),
+                    matching_pairs: Vec::new(),
+                    accepted_answers,
+                    rationale,
+                    source_citation,
                 }
             }
         };

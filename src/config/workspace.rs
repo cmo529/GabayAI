@@ -10,8 +10,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn should_auto_login(&self, is_local: bool) -> bool {
-        self.auto_login_local_user.unwrap_or(is_local)
+    pub fn should_auto_login(&self, _is_local: bool) -> bool {
+        self.auto_login_local_user.unwrap_or(false)
     }
 
     pub fn normalized_trusted_hosts(&self) -> Vec<String> {

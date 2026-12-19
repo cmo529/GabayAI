@@ -12,11 +12,20 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::models::{Source, SourceKind};
+use crate::services::ai::sha256_hex;
 
 pub const DEFAULT_CHUNK_CHARS: usize = 2_800;
 pub const DEFAULT_OVERLAP_CHARS: usize = 300;
 pub const GEMINI_CHUNK_CHARS: usize = 7_500;
 pub const GEMINI_OVERLAP_CHARS: usize = 300;
+pub const GEMINI_LECTURE_CHUNK_CHARS: usize = 3_200;
+pub const OLLAMA_LECTURE_CHUNK_CHARS: usize = 2_000;
+pub const LECTURE_OVERLAP_CHARS: usize = 250;
+pub const GEMINI_MAX_SECTIONS_PER_CHUNK: usize = 7;
+pub const OLLAMA_MAX_SECTIONS_PER_CHUNK: usize = 5;
+pub const MAX_VISUAL_PDF_PAGES: usize = 40;
+pub const MAX_VISUAL_PDF_BYTES: u64 = 10 * 1024 * 1024;
+const SPARSE_PDF_PAGE_CHARS: usize = 120;
 const SYNC_TXT_MAX_BYTES: usize = 64 * 1024;
 const MAX_STORED_FILE_BYTES: u64 = 30 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 2_000;
@@ -64,6 +73,17 @@ pub struct TextChunk {
     pub index: usize,
     pub content: String,
     pub char_count: usize,
+    #[serde(default)]
+    pub page_range: Option<(u32, u32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtractedPdf {
+    pub text: String,
+    pub page_count: u32,
+    pub is_slide_deck: bool,
+    pub sparse_pages: Vec<u32>,
+    pub is_scanned: bool,
 }
 
 #[derive(Clone, Default)]
@@ -84,6 +104,14 @@ impl DocumentParserService {
             return Ok(normalized);
         }
 
+        if source.kind == SourceKind::Pdf {
+            let (pdf, _, _) = self.extract_pdf(source).await?;
+            if pdf.text.trim().is_empty() {
+                return Err(DocumentParseError::EmptySource.into());
+            }
+            return Ok(pdf.text);
+        }
+
         let path = source
             .storage_path
             .as_deref()
@@ -101,17 +129,112 @@ impl DocumentParserService {
         Ok(extracted)
     }
 
-    pub fn extract_text_from_bytes(&self, kind: SourceKind, bytes: &[u8]) -> Result<String, DocumentParseError> {
-        let raw = match kind {
-            SourceKind::Paste | SourceKind::Image => return Err(DocumentParseError::EmptySource),
-            SourceKind::Txt => String::from_utf8_lossy(bytes).into_owned(),
-            SourceKind::Pdf => {
-                if !bytes.starts_with(b"%PDF-") {
-                    return Err(DocumentParseError::InvalidPdfSignature);
+    pub async fn extract_pdf(&self, source: &Source) -> laravel::Result<(ExtractedPdf, usize, String)> {
+        let path = source
+            .storage_path
+            .as_deref()
+            .ok_or(DocumentParseError::MissingStoragePath(source.id))?;
+        let bytes = storage::get_with_limit(path, MAX_STORED_FILE_BYTES).await?;
+        let byte_len = bytes.len();
+        let owned_bytes = bytes.to_vec();
+        let service = self.clone();
+        let result = task::spawn_blocking(move || {
+            let sha = sha256_hex(&owned_bytes);
+            let extracted = service.extract_pdf_with_metadata(&owned_bytes)?;
+            Ok::<_, DocumentParseError>((extracted, byte_len, sha))
+        })
+        .await??;
+        Ok(result)
+    }
+
+    pub fn extract_pdf_with_metadata(&self, bytes: &[u8]) -> Result<ExtractedPdf, DocumentParseError> {
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(DocumentParseError::InvalidPdfSignature);
+        }
+
+        if let Ok(raw_pages) = pdf_extract::extract_text_from_mem_by_pages(bytes)
+            && !raw_pages.is_empty()
+        {
+            let page_count = raw_pages.len() as u32;
+            let normalized_pages: Vec<String> = raw_pages.iter().map(|page| normalize_text(page)).collect();
+            let non_empty_count = normalized_pages.iter().filter(|p| !p.is_empty()).count();
+            let total_chars: usize = normalized_pages.iter().map(|p| p.chars().count()).sum();
+            let avg_chars_per_non_empty_page = total_chars.checked_div(non_empty_count).unwrap_or(0);
+
+            let is_slide_deck = page_count >= 4 && non_empty_count > 0 && avg_chars_per_non_empty_page <= 750;
+            let is_scanned = non_empty_count == 0 || (page_count >= 2 && total_chars < (page_count as usize) * 25);
+
+            let sparse_pages = if is_scanned {
+                (1..=page_count).collect()
+            } else if page_count == 1 {
+                if total_chars < SPARSE_PDF_PAGE_CHARS {
+                    vec![1]
+                } else {
+                    Vec::new()
                 }
-                pdf_extract::extract_text_from_mem(bytes)
-                    .map_err(|err| DocumentParseError::PdfExtraction(err.to_string()))?
+            } else {
+                normalized_pages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, page_text)| {
+                        let page_num = idx as u32 + 1;
+                        if page_num > 1 && page_num < page_count && page_text.chars().count() < SPARSE_PDF_PAGE_CHARS {
+                            Some(page_num)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+
+            let text = if page_count == 1 {
+                normalized_pages.into_iter().next().unwrap_or_default()
+            } else {
+                let prefix = if is_slide_deck { "Slide" } else { "Page" };
+                normalized_pages
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, page_text)| !page_text.is_empty())
+                    .map(|(idx, page_text)| format!("{prefix} {}:\n{page_text}", idx + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
+
+            return Ok(ExtractedPdf {
+                text,
+                page_count,
+                is_slide_deck,
+                sparse_pages,
+                is_scanned,
+            });
+        }
+
+        let raw = pdf_extract::extract_text_from_mem(bytes)
+            .map_err(|err| DocumentParseError::PdfExtraction(err.to_string()))?;
+        let normalized = normalize_text(&raw);
+        let is_scanned = normalized.is_empty();
+
+        Ok(ExtractedPdf {
+            text: normalized,
+            page_count: 1,
+            is_slide_deck: false,
+            sparse_pages: if is_scanned { vec![1] } else { Vec::new() },
+            is_scanned,
+        })
+    }
+
+    pub fn extract_text_from_bytes(&self, kind: SourceKind, bytes: &[u8]) -> Result<String, DocumentParseError> {
+        if kind == SourceKind::Pdf {
+            let pdf = self.extract_pdf_with_metadata(bytes)?;
+            if pdf.text.trim().is_empty() {
+                return Err(DocumentParseError::EmptySource);
             }
+            return Ok(pdf.text);
+        }
+
+        let raw = match kind {
+            SourceKind::Paste | SourceKind::Image | SourceKind::Pdf => return Err(DocumentParseError::EmptySource),
+            SourceKind::Txt => String::from_utf8_lossy(bytes).into_owned(),
             SourceKind::Docx => extract_docx_text(bytes)?,
             SourceKind::Pptx => extract_pptx_text(bytes)?,
             SourceKind::Ppt => extract_ppt_text(bytes)?,
@@ -123,6 +246,171 @@ impl DocumentParserService {
         }
 
         Ok(normalized)
+    }
+
+    pub fn has_slide_or_page_sections(text: &str) -> bool {
+        text.lines()
+            .filter(|line| parse_section_marker_line(line.trim()).is_some())
+            .count()
+            >= 4
+    }
+
+    pub fn build_page_range_chunks(total_pages: u32, pages_per_chunk: usize) -> Vec<TextChunk> {
+        if total_pages == 0 {
+            return Vec::new();
+        }
+        let step = pages_per_chunk.max(1) as u32;
+        let num_chunks = total_pages.div_ceil(step);
+        let balanced = total_pages.div_ceil(num_chunks);
+
+        let mut chunks = Vec::new();
+        let mut start = 1u32;
+        while start <= total_pages {
+            let end = (start + balanced - 1).min(total_pages);
+            let content = if start == end {
+                format!("Page {start}")
+            } else {
+                format!("Pages {start}-{end}")
+            };
+            chunks.push(TextChunk {
+                index: chunks.len(),
+                char_count: content.chars().count(),
+                content,
+                page_range: Some((start, end)),
+            });
+            start = end + 1;
+        }
+        chunks
+    }
+
+    pub fn chunk_document_text(
+        &self,
+        normalized: &str,
+        max_chars: usize,
+        overlap_chars: usize,
+        max_sections_per_chunk: Option<usize>,
+    ) -> Vec<TextChunk> {
+        let trimmed = normalized.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+
+        if let Some(max_sections) = max_sections_per_chunk.filter(|&n| n >= 1) {
+            let sections = split_into_page_sections(trimmed);
+            if sections.len() >= 2 {
+                let max_chars = max_chars.max(400);
+                let num_chunks = sections.len().div_ceil(max_sections);
+                let target_per_chunk = sections.len().div_ceil(num_chunks);
+
+                let mut chunks = Vec::new();
+                let mut i = 0usize;
+
+                while i < sections.len() {
+                    let first_page = sections[i].0;
+                    let mut last_page = sections[i].0;
+                    let mut group_text = sections[i].1.clone();
+                    let mut count = 1usize;
+                    i += 1;
+
+                    while i < sections.len() && count < target_per_chunk {
+                        let next_len = sections[i].1.chars().count();
+                        let curr_len = group_text.chars().count();
+                        if curr_len + 2 + next_len > max_chars {
+                            break;
+                        }
+                        group_text.push_str("\n\n");
+                        group_text.push_str(&sections[i].1);
+                        last_page = sections[i].0;
+                        count += 1;
+                        i += 1;
+                    }
+
+                    let group_char_count = group_text.chars().count();
+                    if group_char_count > max_chars && count == 1 {
+                        for mut sub in self.chunk_normalized_text(&group_text, max_chars, overlap_chars) {
+                            sub.index = chunks.len();
+                            sub.page_range = Some((first_page, last_page));
+                            chunks.push(sub);
+                        }
+                    } else {
+                        chunks.push(TextChunk {
+                            index: chunks.len(),
+                            char_count: group_char_count,
+                            content: group_text,
+                            page_range: Some((first_page, last_page)),
+                        });
+                    }
+                }
+
+                return chunks;
+            }
+        }
+
+        self.chunk_normalized_text(trimmed, max_chars, overlap_chars)
+    }
+
+    pub fn chunk_quiz_bank_text(&self, normalized: &str, max_chars: usize) -> Vec<TextChunk> {
+        let trimmed = normalized.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+
+        let blocks = split_into_quiz_question_blocks(trimmed);
+        if blocks.len() < 2 {
+            return self.chunk_normalized_text(trimmed, max_chars, DEFAULT_OVERLAP_CHARS);
+        }
+
+        let max_chars = max_chars.max(400);
+        let mut chunks = Vec::new();
+        let mut current = String::new();
+
+        for block in blocks {
+            let block_len = block.chars().count();
+            if current.is_empty() {
+                if block_len > max_chars {
+                    for mut sub in self.chunk_normalized_text(&block, max_chars, 0) {
+                        sub.index = chunks.len();
+                        chunks.push(sub);
+                    }
+                } else {
+                    current = block;
+                }
+                continue;
+            }
+
+            let current_len = current.chars().count();
+            if current_len + 2 + block_len <= max_chars {
+                current.push_str("\n\n");
+                current.push_str(&block);
+            } else {
+                chunks.push(TextChunk {
+                    index: chunks.len(),
+                    char_count: current_len,
+                    page_range: extract_page_range_from_text(&current),
+                    content: std::mem::take(&mut current),
+                });
+                if block_len > max_chars {
+                    for mut sub in self.chunk_normalized_text(&block, max_chars, 0) {
+                        sub.index = chunks.len();
+                        sub.page_range = extract_page_range_from_text(&sub.content);
+                        chunks.push(sub);
+                    }
+                } else {
+                    current = block;
+                }
+            }
+        }
+
+        if !current.is_empty() {
+            chunks.push(TextChunk {
+                index: chunks.len(),
+                char_count: current.chars().count(),
+                page_range: extract_page_range_from_text(&current),
+                content: current,
+            });
+        }
+
+        chunks
     }
 
     pub fn chunk_text(&self, text: &str, max_chars: usize, overlap_chars: usize) -> Vec<TextChunk> {
@@ -160,6 +448,7 @@ impl DocumentParserService {
                     index: 0,
                     char_count,
                     content: normalized.to_owned(),
+                    page_range: extract_page_range_from_text(normalized),
                 }];
             }
 
@@ -179,6 +468,7 @@ impl DocumentParserService {
                     index: chunks.len(),
                     char_count: piece.chars().count(),
                     content: piece.to_owned(),
+                    page_range: extract_page_range_from_text(piece),
                 });
             }
 
@@ -186,7 +476,7 @@ impl DocumentParserService {
                 break;
             }
 
-            let next_start_byte = if overlap_chars == 0 {
+            let raw_next_start = if overlap_chars == 0 {
                 end_byte
             } else {
                 normalized[start_byte..end_byte]
@@ -195,6 +485,12 @@ impl DocumentParserService {
                     .nth(overlap_chars - 1)
                     .map(|(rel, _)| start_byte + rel)
                     .unwrap_or(end_byte)
+            };
+
+            let next_start_byte = if overlap_chars > 0 && raw_next_start < end_byte {
+                snap_overlap_start(normalized, raw_next_start, end_byte)
+            } else {
+                raw_next_start
             };
 
             start_byte = if next_start_byte <= start_byte {
@@ -206,6 +502,357 @@ impl DocumentParserService {
 
         chunks
     }
+}
+
+fn snap_overlap_start(text: &str, raw_start: usize, end_byte: usize) -> usize {
+    if raw_start >= end_byte {
+        return end_byte;
+    }
+    let slice = &text[raw_start..end_byte];
+    let max_snap = slice.len() / 2;
+
+    if let Some(rel) = slice.find("\n\n")
+        && rel <= max_snap
+    {
+        let candidate = raw_start + rel + 2;
+        if candidate < end_byte {
+            return candidate;
+        }
+    }
+    if let Some(rel) = slice.find('\n')
+        && rel <= max_snap
+    {
+        let candidate = raw_start + rel + 1;
+        if candidate < end_byte {
+            return candidate;
+        }
+    }
+    raw_start
+}
+
+fn split_into_quiz_question_blocks(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    let mut option_letters: Vec<Option<char>> = vec![None; lines.len()];
+    let mut is_answer_line = vec![false; lines.len()];
+    let mut is_numbered_stem = vec![false; lines.len()];
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        option_letters[idx] = parse_quiz_option_letter(trimmed);
+        is_answer_line[idx] = is_quiz_answer_prefix(trimmed);
+        is_numbered_stem[idx] = is_quiz_numbered_stem_line(trimmed);
+    }
+
+    let mut is_confirmed_option = vec![false; lines.len()];
+    for idx in 0..lines.len() {
+        if let Some(letter) = option_letters[idx] {
+            let start = idx.saturating_sub(7);
+            let end = (idx + 8).min(lines.len());
+            let mut distinct = HashSet::new();
+            distinct.insert(letter);
+            for letter_opt in option_letters[start..end].iter().flatten() {
+                distinct.insert(*letter_opt);
+            }
+            if distinct.len() >= 2 {
+                is_confirmed_option[idx] = true;
+            }
+        }
+    }
+
+    // Collect (start_line, end_line_exclusive) spans for every option group + its stem/answer/explanation.
+    let mut raw_spans: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0usize;
+    let mut floor_line = 0usize;
+
+    while idx < lines.len() {
+        if is_confirmed_option[idx] {
+            // Walk backward up to 4 non-empty lines to include the question stem (and any immediately preceding section heading).
+            let mut stem_start = idx;
+            let mut back = idx;
+            let mut stem_lines_seen = 0usize;
+            while back > floor_line {
+                let prev = back - 1;
+                let prev_trimmed = lines[prev].trim();
+                if prev_trimmed.is_empty() {
+                    if stem_lines_seen > 0 {
+                        // Allow at most 1 blank line between a multi-line stem or section header and stem.
+                        if prev > floor_line && !lines[prev - 1].trim().is_empty() {
+                            back = prev;
+                            continue;
+                        }
+                        break;
+                    }
+                    back = prev;
+                    continue;
+                }
+                if is_confirmed_option[prev] || is_answer_line[prev] || is_quiz_explanation_prefix(prev_trimmed) {
+                    break;
+                }
+                if is_quiz_section_marker(prev_trimmed) {
+                    stem_start = prev;
+                    break;
+                }
+                stem_start = prev;
+                stem_lines_seen += 1;
+                back = prev;
+                if stem_lines_seen >= 4 {
+                    break;
+                }
+            }
+
+            // Advance forward through all options in this group (allowing blank lines between options).
+            let mut group_end = idx + 1;
+            while group_end < lines.len() {
+                let t = lines[group_end].trim();
+                if is_confirmed_option[group_end] {
+                    group_end += 1;
+                } else if t.is_empty() {
+                    // Include blank line only if another confirmed option or answer/explanation follows immediately.
+                    let mut peek = group_end + 1;
+                    while peek < lines.len() && lines[peek].trim().is_empty() {
+                        peek += 1;
+                    }
+                    if peek < lines.len()
+                        && (is_confirmed_option[peek]
+                            || is_answer_line[peek]
+                            || is_quiz_explanation_prefix(lines[peek].trim()))
+                    {
+                        group_end = peek;
+                    } else {
+                        break;
+                    }
+                } else if is_answer_line[group_end] {
+                    group_end += 1;
+                } else if is_quiz_explanation_prefix(t) {
+                    group_end += 1;
+                    while group_end < lines.len() {
+                        let exp_t = lines[group_end].trim();
+                        if exp_t.is_empty()
+                            || is_confirmed_option[group_end]
+                            || is_numbered_stem[group_end]
+                            || is_quiz_section_marker(exp_t)
+                        {
+                            break;
+                        }
+                        group_end += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            raw_spans.push((stem_start, group_end));
+            floor_line = group_end;
+            idx = group_end;
+            continue;
+        }
+        idx += 1;
+    }
+
+    // Fallback: if no option groups were found, split at numbered stems (`1. `, `Q1.`, `Question 1:`).
+    if raw_spans.is_empty() {
+        let mut numbered_starts: Vec<usize> = (0..lines.len()).filter(|&i| is_numbered_stem[i]).collect();
+        if numbered_starts.len() < 2 {
+            return Vec::new();
+        }
+        numbered_starts.push(lines.len());
+        return numbered_starts
+            .windows(2)
+            .filter_map(|w| {
+                let chunk = lines[w[0]..w[1]].join("\n").trim().to_owned();
+                if chunk.is_empty() { None } else { Some(chunk) }
+            })
+            .collect();
+    }
+
+    let mut blocks = Vec::with_capacity(raw_spans.len());
+    for (pos, &(start, end)) in raw_spans.iter().enumerate() {
+        let actual_start = if pos == 0 && start > 0 { 0 } else { start };
+        let block = lines[actual_start..end]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned();
+        if !block.is_empty() {
+            blocks.push(block);
+        }
+    }
+
+    blocks
+}
+
+fn parse_quiz_option_letter(line: &str) -> Option<char> {
+    let trimmed = line.trim_start();
+    if let Some(after_paren) = trimmed.strip_prefix('(') {
+        let mut chars = after_paren.chars();
+        let letter = chars.next()?;
+        if matches!(letter, 'A'..='F' | 'a'..='f')
+            && chars.next() == Some(')')
+            && chars.next().is_some_and(char::is_whitespace)
+        {
+            return Some(letter.to_ascii_uppercase());
+        }
+        return None;
+    }
+
+    let mut chars = trimmed.chars();
+    let letter = chars.next()?;
+    if !matches!(letter, 'A'..='F' | 'a'..='f') {
+        return None;
+    }
+    let delim = chars.next()?;
+    if !matches!(delim, '.' | ')') {
+        return None;
+    }
+    if !chars.next().is_some_and(char::is_whitespace) {
+        return None;
+    }
+
+    Some(letter.to_ascii_uppercase())
+}
+
+fn is_quiz_answer_prefix(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    ["answer:", "ans:", "correct answer:", "correct option:", "key:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_quiz_explanation_prefix(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    ["explanation:", "rationale:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_quiz_numbered_stem_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("question ")
+        && lower["question ".len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    let after_q = if matches!(trimmed.chars().next(), Some('q' | 'Q')) {
+        &trimmed[1..]
+    } else {
+        trimmed
+    };
+    let digit_len = after_q.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_len == 0 {
+        return false;
+    }
+    let rest = &after_q[digit_len..];
+    rest.chars().next().is_some_and(|c| matches!(c, '.' | ')' | ':'))
+        && rest[1..].chars().next().is_some_and(char::is_whitespace)
+}
+
+fn is_quiz_section_marker(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.chars().count() > 80 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with('#')
+        || lower.starts_with("part ")
+        || lower.starts_with("section ")
+        || lower == "quiz"
+        || lower.starts_with("multiple choice")
+    {
+        return true;
+    }
+    // Roman numeral exam headings like `I. Digital System Design Concepts`, `IV. Design Tools`
+    if let Some((prefix, rest)) = trimmed.split_once(". ") {
+        let is_roman =
+            !prefix.is_empty() && prefix.len() <= 5 && prefix.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L'));
+        if is_roman && !rest.trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn extract_page_range_from_text(text: &str) -> Option<(u32, u32)> {
+    let mut min_page: Option<u32> = None;
+    let mut max_page: Option<u32> = None;
+
+    for line in text.lines() {
+        if let Some(page) = parse_section_marker_line(line.trim()) {
+            min_page = Some(min_page.map_or(page, |prev| prev.min(page)));
+            max_page = Some(max_page.map_or(page, |prev| prev.max(page)));
+        }
+    }
+
+    min_page.zip(max_page)
+}
+
+fn parse_section_marker_line(line: &str) -> Option<u32> {
+    let lower = line.to_ascii_lowercase();
+    let rest = lower.strip_prefix("slide ").or_else(|| lower.strip_prefix("page "))?;
+    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len == 0 {
+        return None;
+    }
+    let after_digits = rest[digits_len..].trim_start();
+    if !after_digits.starts_with(':') {
+        return None;
+    }
+    rest[..digits_len].parse::<u32>().ok()
+}
+
+fn split_into_page_sections(text: &str) -> Vec<(u32, String)> {
+    let mut sections: Vec<(u32, String)> = Vec::new();
+    let mut current_page: Option<u32> = None;
+    let mut current_buf = String::new();
+    let mut preamble = String::new();
+
+    for raw_line in text.split('\n') {
+        let trimmed = raw_line.trim();
+        if let Some(page_num) = parse_section_marker_line(trimmed) {
+            if let Some(prev_page) = current_page.take() {
+                let block = current_buf.trim().to_owned();
+                if !block.is_empty() {
+                    sections.push((prev_page, block));
+                }
+                current_buf.clear();
+            } else if !preamble.trim().is_empty() {
+                current_buf.push_str(preamble.trim());
+                current_buf.push('\n');
+                preamble.clear();
+            }
+            current_page = Some(page_num);
+            current_buf.push_str(raw_line);
+        } else if current_page.is_some() {
+            current_buf.push('\n');
+            current_buf.push_str(raw_line);
+        } else {
+            if !preamble.is_empty() {
+                preamble.push('\n');
+            }
+            preamble.push_str(raw_line);
+        }
+    }
+
+    if let Some(last_page) = current_page {
+        let block = current_buf.trim().to_owned();
+        if !block.is_empty() {
+            sections.push((last_page, block));
+        }
+    }
+
+    sections
 }
 
 #[derive(Default)]
@@ -1010,9 +1657,9 @@ fn collapse_toc_leaders(line: &str) -> String {
     let mut chars = line.chars().peekable();
 
     while let Some(ch) = chars.next() {
-        if ch == '.' || ch == '_' {
+        if ch == '.' {
             let mut count = 1usize;
-            while chars.peek() == Some(&ch) {
+            while chars.peek() == Some(&'.') {
                 chars.next();
                 count += 1;
             }
@@ -1025,8 +1672,18 @@ fn collapse_toc_leaders(line: &str) -> String {
                 }
             } else {
                 for _ in 0..count {
-                    out.push(ch);
+                    out.push('.');
                 }
+            }
+        } else if ch == '_' {
+            let mut count = 1usize;
+            while chars.peek() == Some(&'_') {
+                chars.next();
+                count += 1;
+            }
+            let keep = count.min(8);
+            for _ in 0..keep {
+                out.push('_');
             }
         } else {
             out.push(ch);
@@ -1092,6 +1749,10 @@ fn is_page_number_boilerplate(line: &str) -> bool {
 fn find_preferred_split(window: &str) -> Option<usize> {
     let min_offset = window.len() / 2;
 
+    if let Some(pos) = find_section_split(window, min_offset) {
+        return Some(pos);
+    }
+
     if let Some(pos) = window.rfind("\n\n")
         && pos >= min_offset
     {
@@ -1107,4 +1768,25 @@ fn find_preferred_split(window: &str) -> Option<usize> {
     }
 
     window.rfind(' ').filter(|&pos| pos >= min_offset).map(|pos| pos + 1)
+}
+
+fn find_section_split(window: &str, min_offset: usize) -> Option<usize> {
+    const HEADING_PREFIXES: [&str; 9] = [
+        "slide ", "page ", "#", "chapter ", "module ", "unit ", "section ", "lesson ", "part ",
+    ];
+
+    let mut search_end = window.len();
+    while let Some(pos) = window[..search_end].rfind("\n\n") {
+        if pos < min_offset {
+            break;
+        }
+        let after = window[pos + 2..].trim_start_matches([' ', '\t']);
+        let lower_prefix: String = after.chars().take(12).collect::<String>().to_ascii_lowercase();
+        if HEADING_PREFIXES.iter().any(|prefix| lower_prefix.starts_with(prefix)) {
+            return Some(pos + 2);
+        }
+        search_end = pos;
+    }
+
+    None
 }
